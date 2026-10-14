@@ -2,9 +2,10 @@
 # All Rights Reserved.
 
 from coriolis import utils
+from coriolis.api import wsgi
 
 
-def get_paging_params(req):
+def get_paging_params(req: wsgi.Request) -> tuple:
     marker = req.GET.get("marker")
     limit = req.GET.get("limit")
     if limit is not None:
@@ -13,8 +14,10 @@ def get_paging_params(req):
 
 
 def get_sort_params(
-    req, default_keys=('created_at', 'id'), default_dirs=('desc', 'desc')
-):
+    req: wsgi.Request,
+    default_keys: tuple[str, str] = ('created_at', 'id'),
+    default_dirs: tuple[str, str] = ('desc', 'desc'),
+) -> tuple[list, list]:
     """Retrieves sort keys/directions parameters.
 
     Processes the parameters to create a list of sort keys and sort directions

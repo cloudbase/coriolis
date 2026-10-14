@@ -1,6 +1,8 @@
 # Copyright 2016 Cloudbase Solutions Srl
 # All Rights Reserved.
 
+from typing import Any
+
 from oslo_log import log as logging
 
 from coriolis import api
@@ -35,17 +37,25 @@ LOG = logging.getLogger(__name__)
 
 
 class ExtensionManager(object):
-    def get_resources(self):
+    def get_resources(self) -> list[Any]:
         return []
 
-    def get_controller_extensions(self):
+    def get_controller_extensions(self) -> list[Any]:
         return []
+
+
+# NOTE(cbelu): ``ExtensionManager`` is also assigned as a class attribute
+# below, which shadows the module-level name within the class body and makes
+# mypy reject it as a type annotation. Keep this alias for typing purposes.
+ExtensionManagerType = ExtensionManager
 
 
 class APIRouter(api.APIRouter):
-    ExtensionManager = ExtensionManager
+    ExtensionManager = ExtensionManagerType
 
-    def _setup_routes(self, mapper, ext_mgr):
+    def _setup_routes(
+        self, mapper: api.APIMapper, ext_mgr: ExtensionManagerType
+    ) -> None:
         mapper.redirect("", "/")
 
         self.resources['providers'] = providers.create_resource()
