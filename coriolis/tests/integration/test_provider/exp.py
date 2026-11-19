@@ -369,6 +369,8 @@ class TestExportProvider(
         repl_state = _extract_repl_state(volumes_info) if incremental else None
 
         disk_mappings = source_resources.get("disk_mappings")
+        container_id = None
+        hotplugged = []
         if disk_mappings is None:
             # Minion pool case: "source_resources" only carries the pool minion's
             # container_id. the block devices were never attached to the container,
@@ -378,51 +380,59 @@ class TestExportProvider(
             block_device_paths = block_devices.get(instance_name, [])
             for path in block_device_paths:
                 test_utils.hotplug_device_to_container(container_id, path)
+                hotplugged.append(path)
 
             disk_mappings = {
                 os.path.basename(path): path for path in block_device_paths
             }
 
-        replicator = self._make_replicator(
-            source_conn_info, self._event_manager(), volumes_info, repl_state
-        )
-        replicator.init_replicator()
-        if incremental:
-            # The replicator process is already running, either started by
-            # deploy_replica_source_resources() or persisting on a pool minion across
-            # executions, and it only loads the state file and computes whole-disk
-            # checksums at startup. Without restarting it, the previous replica state
-            # would be ignored (resulting in full syncs), and "verify_disk_integrity"
-            # would compare against a stale, pre-sync checksum on a pool minion.
-            replicator.update_state(repl_state or [], restart=True)
-        replicator.wait_for_chunks()
+        try:
+            replicator = self._make_replicator(
+                source_conn_info, self._event_manager(), volumes_info, repl_state
+            )
+            replicator.init_replicator()
+            if incremental:
+                # The replicator process is already running, either started by
+                # deploy_replica_source_resources() or persisting on a pool minion across
+                # executions, and it only loads the state file and computes whole-disk
+                # checksums at startup. Without restarting it, the previous replica state
+                # would be ignored (resulting in full syncs), and "verify_disk_integrity"
+                # would compare against a stale, pre-sync checksum on a pool minion.
+                replicator.update_state(repl_state or [], restart=True)
+            replicator.wait_for_chunks()
 
-        source_volumes_info = [
-            {
-                "disk_id": vol["disk_id"],
-                "disk_path": disk_mappings.get(vol["disk_id"], vol["disk_id"]),
-            }
-            for vol in volumes_info
-            if vol.get(constants.VOLUME_INFO_REPLICATE_DISK_DATA, True)
-        ]
-        for vol in volumes_info:
-            if not vol.get(constants.VOLUME_INFO_REPLICATE_DISK_DATA, True):
-                LOG.debug(
-                    "Skipping replication for disk '%s' "
-                    "(replicate_disk_data is False; the disk is replicated "
-                    "by its owner instance's task).",
-                    vol.get("disk_id"),
-                )
+            source_volumes_info = [
+                {
+                    "disk_id": vol["disk_id"],
+                    "disk_path": disk_mappings.get(vol["disk_id"], vol["disk_id"]),
+                }
+                for vol in volumes_info
+                if vol.get(constants.VOLUME_INFO_REPLICATE_DISK_DATA, True)
+            ]
+            for vol in volumes_info:
+                if not vol.get(constants.VOLUME_INFO_REPLICATE_DISK_DATA, True):
+                    LOG.debug(
+                        "Skipping replication for disk '%s' "
+                        "(replicate_disk_data is False; the disk is replicated "
+                        "by its owner instance's task).",
+                        vol.get("disk_id"),
+                    )
 
-        backup_writer = backup_writers.BackupWritersFactory(
-            target_conn_info, volumes_info
-        ).get_writer()
+            backup_writer = backup_writers.BackupWritersFactory(
+                target_conn_info, volumes_info
+            ).get_writer()
 
-        replicator.replicate_disks(
-            source_volumes_info,
-            backup_writer,
-            verify_checksum=source_environment.get("verify_disk_integrity", False),
-        )
+            replicator.replicate_disks(
+                source_volumes_info,
+                backup_writer,
+                verify_checksum=source_environment.get("verify_disk_integrity", False),
+            )
+        finally:
+            # Like a real source provider would, release the disks it attached
+            # for the replication, the minion being reused by other transfers:
+            for path in hotplugged:
+                test_utils.unplug_device_from_container(container_id, path)
+
         return volumes_info
 
     def delete_replica_source_snapshots(
