@@ -11,6 +11,9 @@ manage the coriolis-replicator service and perform disk replication.
 import csv
 import io
 import os
+import shutil
+import tempfile
+import time
 import unittest
 import uuid
 
@@ -29,7 +32,7 @@ from coriolis.providers.base import (
     BaseSourceMinionPoolProvider,
     BaseUpdateSourceReplicaProvider,
 )
-from coriolis.tests.integration import provider_test_base
+from coriolis.tests.integration import osmorphing_utils, provider_test_base, ssh_utils
 from coriolis.tests.integration import utils as test_utils
 from coriolis.tests.integration.test_provider import common
 
@@ -82,13 +85,20 @@ class TestExportProvider(
     def __init__(self, event_handler):
         self._event_handler = event_handler
         self._test_devices = {}  # instance_name -> loop device path
+        self._scenario_instances = {}  # instance_name -> cleanup state
+        self._scenarios = {}
 
     # BaseTestExportProvider - test only
 
     def initialize(self, connection_info: dict, source_config: dict):
         self._initial_containers = test_utils.list_containers(_CONTAINER_PREFIXES)
+        self._scenarios = source_config.get("scenarios") or {}
+        self._connection_info = connection_info
 
     def teardown(self, connection_info: dict):
+        for instance_name in list(self._scenario_instances):
+            self.delete_test_instance(instance_name)
+
         new_containers = test_utils.list_containers(_CONTAINER_PREFIXES)
         leaked_containers = new_containers - self._initial_containers
 
@@ -103,6 +113,12 @@ class TestExportProvider(
         )
 
     def check_prerequisites(self):
+        if not shutil.which("busybox"):
+            raise unittest.SkipTest(
+                "A statically linked 'busybox' binary is required on the host "
+                "(e.g.: the busybox-static package)"
+            )
+
         if not test_utils.container_image_exists(test_utils.DATA_MINION_IMAGE):
             raise unittest.SkipTest(
                 "Docker image '%s' not found; build it with: "
@@ -111,9 +127,27 @@ class TestExportProvider(
                 % (test_utils.DATA_MINION_IMAGE, test_utils.DATA_MINION_IMAGE)
             )
 
-    def get_test_instance(self, size_mb: int):
+    def get_scenario_config(self, scenario):
+        config = super().get_scenario_config(scenario)
+        if not config:
+            return config
+
+        config = dict(config)
+        config.setdefault(
+            "guest_ssh",
+            {
+                "username": "root",
+                "pkey_path": self._connection_info["pkey_path"],
+            },
+        )
+        return config
+
+    def get_test_instance(self, size_mb: int = None, scenario=None):
+        if scenario is not None:
+            return self._create_scenario_instance(scenario)
+
         device = test_utils.create_loop_device(size_mb * 1024 * 1024)
-        test_utils.write_test_pattern(device, 8192)
+        osmorphing_utils.write_busybox_rootfs_to_device(device)
 
         instance_name = "%s-%s" % (os.path.basename(device), uuid.uuid4().hex[:8])
         self._test_devices[instance_name] = device
@@ -122,13 +156,119 @@ class TestExportProvider(
             "instance_block_devices": {instance_name: [device]},
         }
 
+    def _create_scenario_instance(self, scenario):
+        scenario_config = self.get_scenario_config(scenario)
+        image_path = scenario_config.get("image_path")
+        if not image_path:
+            raise unittest.SkipTest(
+                "No image_path configured for scenario %r under "
+                "source.scenarios in providers.yaml." % scenario.name
+            )
+        if not os.path.exists(image_path):
+            raise unittest.SkipTest(
+                "Image for scenario %r does not exist: %s" % (scenario.name, image_path)
+            )
+
+        destination_environment = scenario_config.get("destination_environment") or {}
+        luks_key = scenario_config.get("luks_key") or destination_environment.get(
+            constants.ENCRYPTED_DISKS_PASS
+        )
+        if scenario.encryption == "luks" and not luks_key:
+            raise unittest.SkipTest(
+                "No luks_key configured for scenario %r" % scenario.name
+            )
+
+        disk_dir = tempfile.mkdtemp(
+            prefix="coriolis-osmorph-src-", dir=os.path.dirname(image_path)
+        )
+        disk_path = os.path.join(disk_dir, "disk.raw")
+        osmorphing_utils.qemu_img_convert(image_path, disk_path, image_format="raw")
+        loop_dev = osmorphing_utils.setup_loopback(disk_path)
+
+        try:
+            self._inject_scenario_ssh_key(scenario, loop_dev, luks_key)
+        except Exception:
+            osmorphing_utils.teardown_loopback(loop_dev)
+            shutil.rmtree(disk_dir, ignore_errors=True)
+            raise
+
+        instance_name = "osmorph-src-%s" % uuid.uuid4().hex[:8]
+        self._scenario_instances[instance_name] = {
+            "loop": loop_dev,
+            "disk_dir": disk_dir,
+        }
+
+        return instance_name, {
+            "instance_block_devices": {instance_name: [loop_dev]},
+        }
+
+    def _inject_scenario_ssh_key(self, scenario, loop_dev, luks_key):
+        pubkey_path = self._connection_info["pkey_path"] + ".pub"
+        if not os.path.exists(pubkey_path):
+            raise RuntimeError("SSH public key not found at %s" % pubkey_path)
+
+        if scenario.encryption == "luks":
+            root_dev = loop_dev + ("p3" if scenario.firmware == "uefi" else "p2")
+            osmorphing_utils.wait_for_partition_devices(root_dev)
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".key", delete=False
+            ) as fh:
+                key_file = fh.name
+                fh.write(luks_key)
+            try:
+                with osmorphing_utils.luks_open(
+                    root_dev, key_file, disable_keyring=True
+                ) as mapper_path:
+                    osmorphing_utils.inject_ssh_key(mapper_path, pubkey_path)
+            finally:
+                os.unlink(key_file)
+            return
+
+        deadline = time.monotonic() + 10
+        partitions = []
+        root_dev = None
+        while time.monotonic() < deadline:
+            partitions = osmorphing_utils.list_partitions(loop_dev)
+            root_dev = osmorphing_utils.find_partition_with_top_level_dirs(
+                partitions, ["etc"]
+            )
+            if root_dev is not None:
+                break
+            time.sleep(0.2)
+
+        if not partitions:
+            raise RuntimeError("No partitions found on %s" % loop_dev)
+        if root_dev is None:
+            raise RuntimeError(
+                "Could not find an OS root partition among %s" % partitions
+            )
+        osmorphing_utils.inject_ssh_key(root_dev, pubkey_path)
+
     def delete_test_instance(self, instance_name: str):
+        scenario_state = self._scenario_instances.pop(instance_name, None)
+        if scenario_state:
+            osmorphing_utils.teardown_loopback(scenario_state["loop"])
+            shutil.rmtree(scenario_state["disk_dir"], ignore_errors=True)
+            return
+
         device = self._test_devices.pop(instance_name, None)
         if device:
             test_utils.remove_loop_device(device)
 
     def get_test_instance_device(self, instance_name: str):
         return self._test_devices.get(instance_name)
+
+    def can_exec_test_vm(self):
+        return True
+
+    def exec_test_vm(self, instance_name: str, command: str, guest_ssh: dict = None):
+        """Run *command* chrooted in the instance's busybox rootfs."""
+        result = osmorphing_utils.chroot_exec(
+            self._test_devices[instance_name], command
+        )
+        return ssh_utils.ExecResult(
+            result.returncode, result.stdout.decode(), result.stderr.decode()
+        )
 
     def _event_manager(self):
         return events.EventManager(self._event_handler)
@@ -299,10 +439,15 @@ class TestExportProvider(
         block_devices = source_environment.get("instance_block_devices", {})
         block_device_paths = block_devices.get(export_info["instance_name"], [])
 
+        # Real minions have udev running, so partition device nodes exist for
+        # every registered partition. The Docker data-minion has no udev; pass
+        # the host partition nodes explicitly so the replicator sees the same
+        # block-device topology as it would on a real minion.
+        devices = block_device_paths + _get_partition_device_paths(block_device_paths)
         info = self._create_minion(
             "coriolis-replicator",
             connection_info,
-            devices=block_device_paths,
+            devices=devices,
         )
         container_id = info["container_id"]
         src_conn_info = info["ssh_connection_info"]
@@ -350,7 +495,6 @@ class TestExportProvider(
         repl_state = _extract_repl_state(volumes_info) if incremental else None
 
         disk_mappings = source_resources.get("disk_mappings")
-        reused_minion = disk_mappings is None
         if disk_mappings is None:
             # Minion pool case: "source_resources" only carries the pool minion's
             # container_id. the block devices were never attached to the container,
@@ -359,6 +503,8 @@ class TestExportProvider(
             block_devices = source_environment.get("instance_block_devices", {})
             block_device_paths = block_devices.get(instance_name, [])
             for path in block_device_paths:
+                test_utils.hotplug_device_to_container(container_id, path)
+            for path in _get_partition_device_paths(block_device_paths):
                 test_utils.hotplug_device_to_container(container_id, path)
 
             disk_mappings = {
@@ -369,11 +515,13 @@ class TestExportProvider(
             source_conn_info, self._event_manager(), volumes_info, repl_state
         )
         replicator.init_replicator()
-        if reused_minion and incremental:
-            # The pool minion's replicator process persists across executions and it
-            # only computes whole-disk checksums once, at process startup. Without
-            # restarting it, "verify_disk_integrity" would keep comparing against that
-            # stale, pre-sync checksum on every subsequent execution against the minion.
+        if incremental:
+            # The replicator process is already running, either started by
+            # deploy_replica_source_resources() or persisting on a pool minion across
+            # executions, and it only loads the state file and computes whole-disk
+            # checksums at startup. Without restarting it, the previous replica state
+            # would be ignored (resulting in full syncs), and "verify_disk_integrity"
+            # would compare against a stale, pre-sync checksum on a pool minion.
             replicator.update_state(repl_state or [], restart=True)
         replicator.wait_for_chunks()
 
@@ -465,6 +613,14 @@ class TestExportProvider(
 
 
 # Helpers
+def _get_partition_device_paths(block_device_paths):
+    """Return partition device nodes for the given whole-disk paths."""
+    paths = []
+    for path in block_device_paths:
+        paths.extend(osmorphing_utils.list_partitions(path))
+    return paths
+
+
 def _get_block_device_size(device):
     """Return the size in bytes of *device* using its sysfs entry."""
     dev_name = os.path.basename(device)

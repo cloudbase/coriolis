@@ -28,6 +28,7 @@ from oslo_log import log as logging
 
 from coriolis import constants, context, exception
 from coriolis.db import api as db_api
+from coriolis.providers import backup_writers
 from coriolis.providers import factory as providers_factory
 from coriolis.tests import test_base
 from coriolis.tests.integration import harness
@@ -453,6 +454,10 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
     # source_environment.
     _EXTRA_SOURCE_ENVIRONMENT: dict = {}
 
+    # Tests that build their own transfer (e.g. per-scenario OS morphing
+    # tests) can disable the transfer creation done in setUp().
+    _CREATE_TRANSFER_IN_SETUP = True
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -472,6 +477,20 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
 
     def setUp(self):
         super().setUp()
+
+        # Mock a few commands that are going to be ran through ssh; they won't
+        # pass anyway.
+        bkup = "coriolis.providers.backup_writers.HTTPBackupWriterBootstrapper"
+        for prop in [
+            "coriolis.providers.backup_writers._disable_lvm2_lvmetad",
+            f"{bkup}._add_firewalld_port",
+        ]:
+            mocker = mock.patch(prop)
+            mocker.start()
+            self.addCleanup(mocker.stop)
+
+        if not self._CREATE_TRANSFER_IN_SETUP:
+            return
 
         self._instance_name, extra_source_env = self._exp_provider.get_test_instance(
             size_mb=self._SRC_DEVICE_SIZE_MB,
@@ -495,17 +514,6 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
         # transfer delete, while the volumes_info is still in the DB.
         self.addCleanup(self._cleanup_provider_dst_devices, self._transfer.id)
 
-        # mock a few commands that are going to be ran through ssh; they won't
-        # pass anyway.
-        bkup = "coriolis.providers.backup_writers.HTTPBackupWriterBootstrapper"
-        for prop in [
-            "coriolis.providers.backup_writers._disable_lvm2_lvmetad",
-            f"{bkup}._add_firewalld_port",
-        ]:
-            mocker = mock.patch(prop)
-            mocker.start()
-            self.addCleanup(mocker.stop)
-
     @property
     def _src_device(self):
         """Local loop device path backing the source instance, if any."""
@@ -523,6 +531,17 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
                 return vol["volume_dev"]
 
         return None
+
+    @property
+    def _transfer_disk_ids(self):
+        """The "disk_id" of every disk in the transfer's volumes_info."""
+        ctxt = self._get_db_context()
+
+        transfer = db_api.get_transfer(ctxt, self._transfer.id, include_task_info=True)
+        info = transfer.get("info", {}).get(self._instance_name, {})
+        return [
+            vol["disk_id"] for vol in info.get("volumes_info", []) if vol.get("disk_id")
+        ]
 
     def _cleanup_provider_dst_devices(self, transfer_id):
         """Remove any devices the provider allocated for this transfer."""
@@ -554,6 +573,35 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
         )
         self.assertExecutionCompleted(execution.id, timeout=timeout)
 
+    def _execute_and_spy_on_writer(self, transfer_id):
+        """Execute *transfer_id*, recording what the HTTP backup writer did.
+
+        Returns a ``(checksummed_disk_ids, bytes_written)`` tuple.
+        """
+        checksummed_disks = []
+        written = []
+        writer_cls = backup_writers.HTTPBackupWriterImpl
+        original_get_disk_checksum = writer_cls.get_disk_checksum
+        original_write = writer_cls.write
+
+        def _record_get_disk_checksum(writer, *args, **kwargs):
+            checksummed_disks.append(writer._disk_id)
+            return original_get_disk_checksum(writer, *args, **kwargs)
+
+        def _record_write(writer, data, encoding=None, uncompressed_size=None):
+            written.append(uncompressed_size or len(data))
+            return original_write(writer, data, encoding, uncompressed_size)
+
+        with (
+            mock.patch.object(
+                writer_cls, "get_disk_checksum", _record_get_disk_checksum
+            ),
+            mock.patch.object(writer_cls, "write", _record_write),
+        ):
+            self._execute_and_wait(transfer_id)
+
+        return checksummed_disks, sum(written)
+
     def _start_executions(self, transfer_ids):
         """Start one execution per transfer id without waiting on any."""
         return [
@@ -572,10 +620,11 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
 
         self._assertMinionPoolsHealthy()
 
-    def _execute_transfer_and_deployment(self, deployment_kwargs=None):
+    def _execute_transfer_and_deployment(self, deployment_kwargs=None, transfer=None):
         deployment_kwargs = dict(deployment_kwargs or {})
+        transfer = transfer or self._transfer
 
-        self._execute_and_wait(self._transfer.id)
+        self._execute_and_wait(transfer.id)
 
         # Reuse the transfer's destination pool for the OS Morphing phase too, unless
         # the test class opts out. Callers that need a specific OS Morphing pool can
@@ -590,12 +639,14 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
             }
 
         deployment = self._client.deployments.create_from_transfer(
-            self._transfer.id,
+            transfer.id,
             skip_os_morphing=False,
             **deployment_kwargs,
         )
         self.addCleanup(self._cleanup_deployment, deployment.id, deployment.instances)
         self.assertDeploymentCompleted(deployment.id)
+
+        return deployment
 
     def _cleanup_execution(self, transfer_id, execution_id):
         """Cancel a running execution if needed, then delete it.
