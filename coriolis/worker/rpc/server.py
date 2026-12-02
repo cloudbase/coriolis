@@ -33,6 +33,8 @@ VERSION = "1.0"
 # TODO(aznashwan): parametrize the event handler provided during task execution
 # to decouple what gets notified from the task running logic itself:
 def _get_event_handler_for_task_type(task_type, ctxt, task_object_id):
+    if task_object_id is None:
+        return None
     if task_type in constants.MINION_POOL_OPERATIONS_TASKS:
         return rpc_minion_manager_client.MinionManagerPoolRpcEventHandler(
             ctxt, task_object_id
@@ -353,7 +355,16 @@ class WorkerServerEndpoint(object):
 
             if not report_to_conductor:
                 return task_result
-            self._rpc_conductor_client.task_completed(ctxt, task_id, task_result)
+            if self._rpc_conductor_client.task_completed(ctxt, task_id, task_result):
+                self._delete_untracked_worker(
+                    ctxt,
+                    task_id,
+                    task_type,
+                    origin,
+                    destination,
+                    instance,
+                    {**task_info, **task_result},
+                )
         except exception.TaskProcessCanceledException as ex:
             if report_to_conductor:
                 LOG.debug(
@@ -390,6 +401,49 @@ class WorkerServerEndpoint(object):
                 self._rpc_conductor_client.set_task_error(ctxt, task_id, str(ex))
             else:
                 raise
+
+    def _delete_untracked_worker(
+        self, ctxt, task_id, task_type, origin, destination, instance, task_info
+    ):
+        """Deletes the temporary worker deployed by the given completed task.
+
+        Tasks may still complete after having been given up on (e.g. when they get
+        force-cancelled). Their executions being finalized, nothing else would
+        delete the workers they deployed.
+        """
+        cleanup_task_type = constants.TEMPORARY_WORKER_CLEANUP_TASK_TYPES.get(task_type)
+        if not cleanup_task_type:
+            return
+
+        LOG.warning(
+            "Task '%s' (type '%s') completed after having been given up on. "
+            "Running %s to delete the worker it deployed.",
+            task_id,
+            task_type,
+            cleanup_task_type,
+        )
+        try:
+            # NOTE: there is no task to report any events to, the conductor refusing
+            # the ones of finalized tasks:
+            self._exec_task_process(
+                ctxt,
+                None,
+                cleanup_task_type,
+                origin,
+                destination,
+                instance,
+                task_info,
+                report_to_conductor=False,
+            )
+            LOG.info("Deleted the worker deployed by task '%s'.", task_id)
+        except Exception:
+            LOG.exception(
+                "Failed to delete the worker deployed by task '%s' (type '%s') for "
+                "instance '%s'. It must be deleted manually.",
+                task_id,
+                task_type,
+                instance,
+            )
 
     def get_endpoint_instances(
         self,
