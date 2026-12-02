@@ -19,12 +19,16 @@ Tests two symmetrical error-path scenarios:
 Must be run as root; requires losetup support (loop devices).
 """
 
+import threading
 import time
 from unittest import mock
+
+import ddt
 
 from coriolis import constants
 from coriolis.db import api as db_api
 from coriolis.tests.integration import base
+from coriolis.worker.rpc import client as rpc_worker_client
 
 
 class TransferFailureIntegrationTest(base.ReplicaIntegrationTestBase):
@@ -130,6 +134,96 @@ class TransferFailureIntegrationTest(base.ReplicaIntegrationTestBase):
             self.assertExecutionErrored(execution.id)
 
         self.assertTargetResourcesCleaned(execution.id)
+
+
+@ddt.ddt
+class LateWorkerCleanupTest(base.ReplicaIntegrationTestBase):
+    """Cleanup of workers deployed after their execution was finalized."""
+
+    # Patches deploy_replica_{target,source}_resources, which are not used for
+    # pool-backed transfers.
+    _CREATE_DST_MINION_POOL = False
+    _CREATE_SRC_MINION_POOL = False
+
+    def _patch_provider_method(self, provider_class, method_name, new):
+        patcher = mock.patch.object(provider_class, method_name, new)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _block_worker_deployment(self, provider_class, side, release):
+        """Blocks the deployment of workers until released.
+
+        :returns: the event set once the deployment started, along with the lists
+            of resources of the deployed and deleted workers.
+        """
+        deploy_method = "deploy_replica_%s_resources" % side
+        delete_method = "delete_replica_%s_resources" % side
+        original_deploy = getattr(provider_class, deploy_method)
+        original_delete = getattr(provider_class, delete_method)
+        started, deployed, deleted = threading.Event(), [], []
+
+        def _deploy(provider, *args, **kwargs):
+            started.set()
+            release.wait(timeout=120)
+            result = original_deploy(provider, *args, **kwargs)
+            deployed.append(result["migr_resources"])
+            return result
+
+        def _delete(provider, ctxt, connection_info, environment, resources):
+            original_delete(provider, ctxt, connection_info, environment, resources)
+            deleted.append(resources)
+
+        self._patch_provider_method(provider_class, deploy_method, _deploy)
+        self._patch_provider_method(provider_class, delete_method, _delete)
+        return started, deployed, deleted
+
+    @ddt.data(True, False)
+    def test_workers_of_cancelled_tasks_still_running_deleted(self, force):
+        """Neither force-cancelled tasks nor the ones which could not be cancelled
+        stop running. The execution gets finalized regardless, so the workers they
+        go on to deploy must be deleted without it.
+        """
+        if not force:
+            patcher = mock.patch.object(
+                rpc_worker_client.WorkerClient,
+                "cancel_task",
+                side_effect=Exception("Injected cancellation failure"),
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        release = threading.Event()
+        self.addCleanup(release.set)
+        workers = [
+            self._block_worker_deployment(
+                self._harness.exp_provider_class, "source", release
+            ),
+            self._block_worker_deployment(
+                self._harness.imp_provider_class, "target", release
+            ),
+        ]
+
+        execution = self._client.transfer_executions.create(
+            self._transfer.id, shutdown_instances=False
+        )
+        self.addCleanup(self._cleanup_execution, self._transfer.id, execution.id)
+        for started, _, _ in workers:
+            self.assertTrue(started.wait(timeout=300))
+
+        self._client.transfer_executions.cancel(
+            self._transfer.id, execution.id, force=force
+        )
+        execution = self.wait_for_execution(execution.id)
+        self.assertEqual(constants.EXECUTION_STATUS_CANCELED, execution.status)
+        release.set()
+
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline and not all(w[2] for w in workers):
+            time.sleep(1)
+
+        for _, deployed, deleted in workers:
+            self.assertEqual(1, len(deployed))
+            self.assertEqual(deployed, deleted)
 
 
 class MinionPoolAllocationFailureTest(
