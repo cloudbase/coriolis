@@ -391,7 +391,9 @@ class ConductorClient(rpc.BaseRPCClient):
         self._call(ctxt, 'set_task_process', task_id=task_id, process_id=process_id)
 
     def task_completed(self, ctxt, task_id, task_result):
-        self._call(ctxt, 'task_completed', task_id=task_id, task_result=task_result)
+        return self._call(
+            ctxt, 'task_completed', task_id=task_id, task_result=task_result
+        )
 
     def confirm_task_cancellation(self, ctxt, task_id, cancellation_details):
         self._call(

@@ -424,6 +424,7 @@ class WorkerServerEndpointTestCase(test_base.CoriolisBaseTestCase):
     @mock.patch.object(utils, "sanitize_task_info")
     def test_exec_task(self, _, mock_client, mock_exec):
         mock_exec.return_value = mock.sentinel.task_result
+        mock_client.task_completed.return_value = False
 
         def call_exec_task(report_to_conductor=True):
             return self.server.exec_task(
@@ -527,6 +528,64 @@ class WorkerServerEndpointTestCase(test_base.CoriolisBaseTestCase):
         self.assertRaises(
             Exception,  # noqa: H202
             lambda: call_exec_task(False),
+        )
+
+    @mock.patch.object(server.WorkerServerEndpoint, "_exec_task_process")
+    @mock.patch.object(server.WorkerServerEndpoint, "_rpc_conductor_client")
+    @mock.patch.object(utils, "sanitize_task_info")
+    @ddt.data(None, Exception("Deletion failure"))
+    def test_exec_task_deletes_untracked_worker(
+        self, deletion_error, _, mock_client, mock_exec
+    ):
+        mock_client.task_completed.return_value = True
+        mock_exec.side_effect = [{"source_resources": "new"}, deletion_error]
+        args = (mock.sentinel.origin, mock.sentinel.destination, mock.sentinel.instance)
+
+        self.server.exec_task(
+            mock.sentinel.context,
+            mock.sentinel.task_id,
+            constants.TASK_TYPE_DEPLOY_TRANSFER_SOURCE_RESOURCES,
+            *args,
+            {"source_resources": "old", "source_environment": "env"},
+        )
+
+        mock_exec.assert_called_with(
+            mock.sentinel.context,
+            None,
+            constants.TASK_TYPE_DELETE_TRANSFER_SOURCE_RESOURCES,
+            *args,
+            {"source_resources": "new", "source_environment": "env"},
+            report_to_conductor=False,
+        )
+        mock_client.set_task_error.assert_not_called()
+
+    @mock.patch.object(server.WorkerServerEndpoint, "_exec_task_process")
+    @mock.patch.object(server.WorkerServerEndpoint, "_rpc_conductor_client")
+    @mock.patch.object(utils, "sanitize_task_info")
+    def test_exec_task_untracked_without_worker(self, _, mock_client, mock_exec):
+        mock_client.task_completed.return_value = True
+        mock_exec.return_value = {"volumes_info": []}
+
+        self.server.exec_task(
+            mock.sentinel.context,
+            mock.sentinel.task_id,
+            constants.TASK_TYPE_DEPLOY_TRANSFER_DISKS,
+            mock.sentinel.origin,
+            mock.sentinel.destination,
+            mock.sentinel.instance,
+            {},
+        )
+
+        mock_exec.assert_called_once()
+        mock_client.set_task_error.assert_not_called()
+
+    def test_get_event_handler_without_task(self):
+        self.assertIsNone(
+            server._get_event_handler_for_task_type(
+                constants.TASK_TYPE_DELETE_TRANSFER_SOURCE_RESOURCES,
+                mock.sentinel.context,
+                None,
+            )
         )
 
     @mock.patch.object(schemas, "validate_value")
