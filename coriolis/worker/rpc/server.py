@@ -220,6 +220,19 @@ class WorkerServerEndpoint(object):
             time.sleep(0.2)
         return result
 
+    def _stop_process(self, ctxt, task_id, p, mp_q, mp_log_q):
+        """Interrupts the task's process, and waits for it to clean up and exit.
+
+        :returns: the process' result, if it completed or failed regardless.
+        """
+        # NOTE: the process would not exit if its logs were not consumed:
+        utils.start_thread(target=self._handle_mp_log_events, args=(p, mp_log_q))
+        self.cancel_task(ctxt, task_id, p.pid, False)
+        result = self._wait_for_process(p, mp_q)
+        p.join()
+
+        return result
+
     def _exec_task_process(
         self,
         ctxt,
@@ -253,6 +266,7 @@ class WorkerServerEndpoint(object):
             ctxt, task_id, task_type, origin, destination
         )
 
+        process_started = False
         try:
             if report_to_conductor:
                 LOG.debug(
@@ -261,6 +275,7 @@ class WorkerServerEndpoint(object):
                 self._rpc_conductor_client.set_task_host(ctxt, task_id, self._server)
             LOG.debug("Attempting to start process for task with ID '%s'", task_id)
             self._start_process_with_custom_library_paths(p, extra_library_paths)
+            process_started = True
             LOG.info("Task process started: %s", task_id)
             if report_to_conductor:
                 LOG.debug(
@@ -280,6 +295,21 @@ class WorkerServerEndpoint(object):
                 task_id,
                 utils.get_exception_details(),
             )
+            if process_started:
+                # NOTE: the conductor gave up on the task, e.g. as it got cancelled
+                # while starting, so it will never cancel its process:
+                result = self._stop_process(ctxt, task_id, p, mp_q, mp_log_q)
+                if isinstance(result, dict):
+                    self._delete_untracked_worker(
+                        ctxt,
+                        task_id,
+                        task_type,
+                        origin,
+                        destination,
+                        instance,
+                        {**task_info, **result},
+                    )
+
             # NOTE: because the task error classes are wrapped,
             # it's easiest to just check that the messages align:
             cancelling_msg = exception.TASK_ALREADY_CANCELLING_EXCEPTION_FMT % {
