@@ -613,6 +613,25 @@ class BaseWindowsMorphingTools(base.BaseOSMorphingTools):
 
         self._write_local_script(cloudbaseinit_base_dir, disks_script, priority=10)
 
+    def _cloudbase_init_plugins(self, enabled_plugins: list | None) -> list:
+        """Return the Cloudbase-Init plugin class names.
+
+        The morphing parameter is used when the key is present.
+        An empty list stays empty.
+        The ``enabled_plugins`` argument is used when the parameter is unset.
+        ``CLOUDBASE_INIT_DEFAULT_PLUGINS`` is used when both are unset.
+        """
+        parameters = self._osmorphing_parameters or {}
+        if (
+            isinstance(parameters, dict)
+            and "cloudbase_init_plugins" in parameters
+            and parameters["cloudbase_init_plugins"] is not None
+        ):
+            return parameters["cloudbase_init_plugins"]
+        if enabled_plugins is not None:
+            return enabled_plugins
+        return list(CLOUDBASE_INIT_DEFAULT_PLUGINS)
+
     def _install_cloudbase_init(
         self,
         download_url,
@@ -652,7 +671,7 @@ class BaseWindowsMorphingTools(base.BaseOSMorphingTools):
                 cloudbaseinit_base_dir,
                 local_base_dir,
                 metadata_services=metadata_services,
-                plugins=enabled_plugins,
+                plugins=self._cloudbase_init_plugins(enabled_plugins),
                 com_port=com_port,
                 real_time_clock_utc=real_time_clock_utc,
             )
