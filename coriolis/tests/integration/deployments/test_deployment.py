@@ -117,7 +117,7 @@ class ReplicaDeploymentIntegrationTest(base.ReplicaIntegrationTestBase):
         deployment = self._client.deployments.create_from_transfer(
             self._transfer.id, skip_os_morphing=True
         )
-        self.addCleanup(self._client.deployments.delete, deployment.id)
+        self.addCleanup(self._cleanup_deployment, deployment.id, deployment.instances)
 
         # Wait until the deployment is RUNNING before issuing the cancel.
         self.wait_for_deployment(
