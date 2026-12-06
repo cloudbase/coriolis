@@ -3910,9 +3910,8 @@ class ConductorServerEndpoint(object):
             # NOTE: the result is not recorded either, as the action's info may
             # already refer to the workers of a newer execution:
             LOG.warning(
-                "The task which would have deleted the worker deployed by task "
-                "'%s' (type '%s') was already unscheduled. Leaving its deletion "
-                "to worker host '%s'.",
+                "The task which would have cleaned up after task '%s' (type '%s') "
+                "was already unscheduled. Leaving the cleanup to worker host '%s'.",
                 task.id,
                 task.task_type,
                 task.host,
@@ -3986,9 +3985,10 @@ class ConductorServerEndpoint(object):
 
     @staticmethod
     def _is_worker_cleanup_unscheduled(execution, task):
-        """Whether the task meant to delete the worker deployed by the given task
-        got unscheduled, as the latter was not expected to complete anymore."""
-        cleanup_task_type = constants.TEMPORARY_WORKER_CLEANUP_TASK_TYPES.get(
+        """Whether the task meant to clean up after the given task (e.g. to delete
+        the worker it deployed) got unscheduled, as the latter was not expected to
+        complete anymore."""
+        cleanup_task_type = constants.GIVEN_UP_TASKS_CLEANUP_TASK_TYPES.get(
             task.task_type
         )
         return any(
