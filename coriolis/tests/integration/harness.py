@@ -24,10 +24,13 @@ import queue
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
+import traceback
 import uuid
 from unittest import mock
 
+import subunit
 import yaml
 from cheroot import wsgi as cheroot_wsgi
 from cheroot.workers import threadpool as cheroot_threadpool
@@ -436,9 +439,8 @@ class _IntegrationHarness:
         sqlalchemy_api._facade = None
         rpc_module._TRANSPORT = None
 
-        atexit.register(self.exp_provider.teardown, self.exp_conn_info)
-        atexit.register(self.imp_provider.teardown, self.imp_conn_info)
-        atexit.register(self._teardown)
+        self._teardown_errors: list[str] = []
+        atexit.register(self._teardown_and_check_leaks)
 
         self._start_db_container()
 
@@ -601,6 +603,60 @@ class _IntegrationHarness:
             self._wsgi_server.serve,
             daemon=True,
         )
+
+    def _teardown_and_check_leaks(self):
+        """Tears everything down, failing the process if any test resources leaked.
+
+        Runs at exit, once all the tests ran. The providers' teardowns raise
+        if they find leaked resources, such as minion or worker containers.
+        """
+        self._teardown()
+        errors = self._teardown_errors
+        for provider, conn_info in (
+            (self.imp_provider, self.imp_conn_info),
+            (self.exp_provider, self.exp_conn_info),
+        ):
+            try:
+                provider.teardown(conn_info)
+            except Exception:
+                LOG.exception("Teardown of provider %s failed.", provider)
+                errors.append(traceback.format_exc())
+
+        if errors:
+            self._fail_test_run("\n".join(errors))
+
+    def report_teardown_error(self, details):
+        """Fails the test run once it is torn down, without stopping it.
+
+        Meant for the cleanups which run at exit, such as the ones of resources
+        shared by the tests, as the harness gets torn down after them.
+        """
+        self._teardown_errors.append(details)
+
+    @staticmethod
+    def _fail_test_run(details):
+        """Fails the test run once all the tests ran, from an atexit callback.
+
+        Exceptions raised by atexit callbacks only get printed, leaving the exit
+        status of the process unchanged, so the process exits right away.
+        """
+        sys.stdout.flush()
+
+        # NOTE: stestr is meant to report its workers exiting with errors as
+        # failed tests, but fails to (as of stestr 4.2.1), so the failure gets
+        # reported to it as a test of its own:
+        if "stestr.subunit_runner.program" in sys.modules:
+            subunit.StreamResultToBytes(sys.stdout.buffer).status(
+                test_id="coriolis.tests.integration.harness.teardown",
+                test_status="fail",
+                file_name="traceback",
+                mime_type="text/plain;charset=utf8",
+                file_bytes=details.encode("utf8"),
+            )
+            sys.stdout.flush()
+        sys.stderr.flush()
+
+        os._exit(1)
 
     def _teardown(self):
         LOG.info("Teardown initiated.")

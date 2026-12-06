@@ -15,6 +15,7 @@ Subclasses must be run as root.
 import atexit
 import os
 import time
+import traceback
 import unittest
 from typing import Any
 from unittest import mock
@@ -401,10 +402,20 @@ class CoriolisIntegrationTestBase(test_base.CoriolisBaseTestCase):
             platform=platform,
             class_cleanup=False,
         )
-        atexit.register(cls._ignoreExc(lambda: cls._safe_delete_pool(pool.id)))
+        # NOTE: registered after the harness' teardown, so runs before it:
+        atexit.register(cls._delete_shared_pool, pool.id)
         _SHARED_POOL_IDS[platform] = pool.id
 
         return pool.id
+
+    @classmethod
+    def _delete_shared_pool(cls, pool_id):
+        """Delete a shared pool at exit, failing the test run if it leaked."""
+        try:
+            cls._safe_delete_pool(pool_id)
+        except Exception:
+            LOG.exception("Failed to delete the shared minion pool %s.", pool_id)
+            cls._harness.report_teardown_error(traceback.format_exc())
 
     @classmethod
     def _src_minion_pool_supported(cls):
