@@ -300,7 +300,7 @@ class WorkerServerEndpoint(object):
                 # while starting, so it will never cancel its process:
                 result = self._stop_process(ctxt, task_id, p, mp_q, mp_log_q)
                 if isinstance(result, dict):
-                    self._delete_untracked_worker(
+                    self._clean_up_after_given_up_task(
                         ctxt,
                         task_id,
                         task_type,
@@ -386,7 +386,7 @@ class WorkerServerEndpoint(object):
             if not report_to_conductor:
                 return task_result
             if self._rpc_conductor_client.task_completed(ctxt, task_id, task_result):
-                self._delete_untracked_worker(
+                self._clean_up_after_given_up_task(
                     ctxt,
                     task_id,
                     task_type,
@@ -432,22 +432,24 @@ class WorkerServerEndpoint(object):
             else:
                 raise
 
-    def _delete_untracked_worker(
+    def _clean_up_after_given_up_task(
         self, ctxt, task_id, task_type, origin, destination, instance, task_info
     ):
-        """Deletes the temporary worker deployed by the given completed task.
+        """Cleans up after the given completed task, such as by deleting the
+        temporary worker it deployed, or detaching the disks it attached to a
+        minion machine.
 
         Tasks may still complete after having been given up on (e.g. when they get
         force-cancelled). Their executions being finalized, nothing else would
-        delete the workers they deployed.
+        clean up after them.
         """
-        cleanup_task_type = constants.TEMPORARY_WORKER_CLEANUP_TASK_TYPES.get(task_type)
+        cleanup_task_type = constants.GIVEN_UP_TASKS_CLEANUP_TASK_TYPES.get(task_type)
         if not cleanup_task_type:
             return
 
         LOG.warning(
             "Task '%s' (type '%s') completed after having been given up on. "
-            "Running %s to delete the worker it deployed.",
+            "Running %s to clean up after it.",
             task_id,
             task_type,
             cleanup_task_type,
@@ -465,11 +467,12 @@ class WorkerServerEndpoint(object):
                 task_info,
                 report_to_conductor=False,
             )
-            LOG.info("Deleted the worker deployed by task '%s'.", task_id)
+            LOG.info("Cleaned up after task '%s'.", task_id)
         except Exception:
             LOG.exception(
-                "Failed to delete the worker deployed by task '%s' (type '%s') for "
-                "instance '%s'. It must be deleted manually.",
+                "Failed to clean up after task '%s' (type '%s') for instance '%s'. "
+                "The resources it created (e.g. its temporary worker, or the disks "
+                "it attached to a minion machine) must be cleaned up manually.",
                 task_id,
                 task_type,
                 instance,
