@@ -3799,6 +3799,11 @@ class ConductorServerEndpoint(object):
 
     @parent_tasks_execution_synchronized
     def task_completed(self, ctxt, task_id, task_result):
+        """Processes the result of the given task, and advances its execution.
+
+        :returns: whether the worker service must clean up the resources created
+            by the task by itself, as nothing else will.
+        """
         LOG.info("Task completed: %s", task_id)
 
         task = db_api.get_task(ctxt, task_id)
@@ -3887,7 +3892,7 @@ class ConductorServerEndpoint(object):
                 task.status,
                 task.host,
             )
-            return
+            return task.status not in constants.CLEANUP_TASK_TRIGGER_STATUSES
         else:
             if task.status != constants.TASK_STATUS_RUNNING:
                 LOG.warn(
@@ -3901,6 +3906,19 @@ class ConductorServerEndpoint(object):
             db_api.set_task_status(ctxt, task_id, constants.TASK_STATUS_COMPLETED)
 
         execution = db_api.get_tasks_execution(ctxt, task.execution_id)
+        if self._is_worker_cleanup_unscheduled(execution, task):
+            # NOTE: the result is not recorded either, as the action's info may
+            # already refer to the workers of a newer execution:
+            LOG.warning(
+                "The task which would have deleted the worker deployed by task "
+                "'%s' (type '%s') was already unscheduled. Leaving its deletion "
+                "to worker host '%s'.",
+                task.id,
+                task.task_type,
+                task.host,
+            )
+            return True
+
         with lockutils.lock(
             constants.EXECUTION_TYPE_TO_ACTION_LOCK_NAME_FORMAT_MAP[execution.type]
             % execution.action_id,
@@ -3942,7 +3960,7 @@ class ConductorServerEndpoint(object):
             execution = db_api.get_tasks_execution(ctxt, task.execution_id)
 
             if self._handle_task_sync_barrier(ctxt, task, execution, action):
-                return
+                return False
 
             self._handle_post_task_actions(ctxt, task, execution, updated_task_info)
 
@@ -3963,6 +3981,22 @@ class ConductorServerEndpoint(object):
                     task.instance,
                     task.id,
                 )
+
+        return False
+
+    @staticmethod
+    def _is_worker_cleanup_unscheduled(execution, task):
+        """Whether the task meant to delete the worker deployed by the given task
+        got unscheduled, as the latter was not expected to complete anymore."""
+        cleanup_task_type = constants.TEMPORARY_WORKER_CLEANUP_TASK_TYPES.get(
+            task.task_type
+        )
+        return any(
+            t.task_type == cleanup_task_type
+            and t.instance == task.instance
+            and t.status == constants.TASK_STATUS_UNSCHEDULED
+            for t in execution.tasks
+        )
 
     def _cancel_execution_for_osmorphing_debugging(self, ctxt, execution):
         # go through all scheduled tasks and cancel them:

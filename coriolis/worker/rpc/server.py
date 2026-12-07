@@ -33,6 +33,8 @@ VERSION = "1.0"
 # TODO(aznashwan): parametrize the event handler provided during task execution
 # to decouple what gets notified from the task running logic itself:
 def _get_event_handler_for_task_type(task_type, ctxt, task_object_id):
+    if task_object_id is None:
+        return None
     if task_type in constants.MINION_POOL_OPERATIONS_TASKS:
         return rpc_minion_manager_client.MinionManagerPoolRpcEventHandler(
             ctxt, task_object_id
@@ -218,6 +220,19 @@ class WorkerServerEndpoint(object):
             time.sleep(0.2)
         return result
 
+    def _stop_process(self, ctxt, task_id, p, mp_q, mp_log_q):
+        """Interrupts the task's process, and waits for it to clean up and exit.
+
+        :returns: the process' result, if it completed or failed regardless.
+        """
+        # NOTE: the process would not exit if its logs were not consumed:
+        utils.start_thread(target=self._handle_mp_log_events, args=(p, mp_log_q))
+        self.cancel_task(ctxt, task_id, p.pid, False)
+        result = self._wait_for_process(p, mp_q)
+        p.join()
+
+        return result
+
     def _exec_task_process(
         self,
         ctxt,
@@ -251,6 +266,7 @@ class WorkerServerEndpoint(object):
             ctxt, task_id, task_type, origin, destination
         )
 
+        process_started = False
         try:
             if report_to_conductor:
                 LOG.debug(
@@ -259,6 +275,7 @@ class WorkerServerEndpoint(object):
                 self._rpc_conductor_client.set_task_host(ctxt, task_id, self._server)
             LOG.debug("Attempting to start process for task with ID '%s'", task_id)
             self._start_process_with_custom_library_paths(p, extra_library_paths)
+            process_started = True
             LOG.info("Task process started: %s", task_id)
             if report_to_conductor:
                 LOG.debug(
@@ -278,6 +295,21 @@ class WorkerServerEndpoint(object):
                 task_id,
                 utils.get_exception_details(),
             )
+            if process_started:
+                # NOTE: the conductor gave up on the task, e.g. as it got cancelled
+                # while starting, so it will never cancel its process:
+                result = self._stop_process(ctxt, task_id, p, mp_q, mp_log_q)
+                if isinstance(result, dict):
+                    self._delete_untracked_worker(
+                        ctxt,
+                        task_id,
+                        task_type,
+                        origin,
+                        destination,
+                        instance,
+                        {**task_info, **result},
+                    )
+
             # NOTE: because the task error classes are wrapped,
             # it's easiest to just check that the messages align:
             cancelling_msg = exception.TASK_ALREADY_CANCELLING_EXCEPTION_FMT % {
@@ -353,7 +385,16 @@ class WorkerServerEndpoint(object):
 
             if not report_to_conductor:
                 return task_result
-            self._rpc_conductor_client.task_completed(ctxt, task_id, task_result)
+            if self._rpc_conductor_client.task_completed(ctxt, task_id, task_result):
+                self._delete_untracked_worker(
+                    ctxt,
+                    task_id,
+                    task_type,
+                    origin,
+                    destination,
+                    instance,
+                    {**task_info, **task_result},
+                )
         except exception.TaskProcessCanceledException as ex:
             if report_to_conductor:
                 LOG.debug(
@@ -390,6 +431,49 @@ class WorkerServerEndpoint(object):
                 self._rpc_conductor_client.set_task_error(ctxt, task_id, str(ex))
             else:
                 raise
+
+    def _delete_untracked_worker(
+        self, ctxt, task_id, task_type, origin, destination, instance, task_info
+    ):
+        """Deletes the temporary worker deployed by the given completed task.
+
+        Tasks may still complete after having been given up on (e.g. when they get
+        force-cancelled). Their executions being finalized, nothing else would
+        delete the workers they deployed.
+        """
+        cleanup_task_type = constants.TEMPORARY_WORKER_CLEANUP_TASK_TYPES.get(task_type)
+        if not cleanup_task_type:
+            return
+
+        LOG.warning(
+            "Task '%s' (type '%s') completed after having been given up on. "
+            "Running %s to delete the worker it deployed.",
+            task_id,
+            task_type,
+            cleanup_task_type,
+        )
+        try:
+            # NOTE: there is no task to report any events to, the conductor refusing
+            # the ones of finalized tasks:
+            self._exec_task_process(
+                ctxt,
+                None,
+                cleanup_task_type,
+                origin,
+                destination,
+                instance,
+                task_info,
+                report_to_conductor=False,
+            )
+            LOG.info("Deleted the worker deployed by task '%s'.", task_id)
+        except Exception:
+            LOG.exception(
+                "Failed to delete the worker deployed by task '%s' (type '%s') for "
+                "instance '%s'. It must be deleted manually.",
+                task_id,
+                task_type,
+                instance,
+            )
 
     def get_endpoint_instances(
         self,
