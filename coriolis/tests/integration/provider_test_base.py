@@ -11,20 +11,75 @@ logic not currently defined in the import / export providers, meant to be
 used for testing-only purposes:
     - detect leaked resources
     - delete deployed replicas
+    - list the disks attached to minion machines
 """
 
 import abc
+import json
 import unittest
 
 from oslo_log import log as logging
 
 from coriolis import context as coriolis_context
-from coriolis import exception
+from coriolis import exception, utils
 
 LOG = logging.getLogger(__name__)
 
 # Writes random data to a file in the current (home) directory, and flushes it.
 _MUTATE_DATA_COMMAND = "dd if=/dev/urandom of=coriolis-marker bs=512 count=8 && sync"
+
+# Lists all the block devices as JSON, empty ones included, along with their
+# partitions and holders, which only get nested under them when listing their NAME:
+_LIST_BLOCK_DEVICES_COMMAND = "lsblk -a -J -b -p -o NAME,KNAME,TYPE,SIZE,MOUNTPOINT"
+# Lists the block device nodes in /dev:
+_LIST_BLOCK_DEVICE_NODES_COMMAND = "find /dev -maxdepth 1 -type b"
+
+
+def _is_in_use(block_device: dict) -> bool:
+    """Whether the block device, or any of its partitions or holders, is mounted
+    or used as swap."""
+    return bool(block_device.get("mountpoint")) or any(
+        _is_in_use(child) for child in block_device.get("children", [])
+    )
+
+
+def get_linux_minion_disks(
+    minion_connection_info: dict,
+    disk_types: tuple = ("disk",),
+    include_empty: bool = False,
+) -> list:
+    """Return the paths of the disks attached to a Linux minion machine.
+
+    Lists them over SSH, as Coriolis does when OS morphing: the block devices of
+    the given ``lsblk`` types which have a node in the minion's /dev, as ``lsblk``
+    reads sysfs, which containers share with their host. The disks holding mounted
+    filesystems or swap are the minion's own, so they are left out, as are empty
+    devices (e.g. unconnected network block devices), unless requested.
+    """
+    ssh = utils.connect_ssh(
+        minion_connection_info["ip"],
+        minion_connection_info.get("port", 22),
+        minion_connection_info["username"],
+        pkey=minion_connection_info.get("pkey"),
+        password=minion_connection_info.get("password"),
+        connect_timeout=30,
+    )
+    try:
+        block_devices = json.loads(
+            utils.exec_ssh_cmd(ssh, _LIST_BLOCK_DEVICES_COMMAND)
+        )["blockdevices"]
+        nodes = set(utils.exec_ssh_cmd(ssh, _LIST_BLOCK_DEVICE_NODES_COMMAND).split())
+    finally:
+        ssh.close()
+
+    return sorted(
+        block_device["kname"]
+        for block_device in block_devices
+        if block_device["type"] in disk_types
+        and (include_empty or int(block_device["size"]))
+        and block_device["kname"] in nodes
+        and not _is_in_use(block_device)
+    )
 
 
 class BaseTestExportProvider(abc.ABC):
@@ -146,6 +201,17 @@ class BaseTestExportProvider(abc.ABC):
                 % (instance_name, result.returncode, result.stderr)
             )
 
+    def get_minion_disks(self, minion_connection_info: dict) -> list:
+        """Return the paths of the disks attached to a minion machine of the
+        source minion pools, besides the minion's own disks.
+
+        Used to check that transfers leave none attached to the minions, which
+        other transfers go on to use. The default lists the disks of Linux minions
+        over SSH (see ``get_linux_minion_disks``). Providers whose minions have
+        unmounted disks of their own (e.g. config drives) must leave them out.
+        """
+        return get_linux_minion_disks(minion_connection_info)
+
 
 class BaseTestImportProvider(abc.ABC):
     def initialize(self, connection_info: dict):
@@ -176,3 +242,14 @@ class BaseTestImportProvider(abc.ABC):
         that finalized VMs do not accumulate across runs and cause failures in
         later tests (e.g. name collisions, resource exhaustion).
         """
+
+    def get_minion_disks(self, minion_connection_info: dict) -> list:
+        """Return the paths of the disks attached to a minion machine of the
+        destination minion pools, besides the minion's own disks.
+
+        Used to check that transfers and deployments leave none attached to the
+        minions, which others go on to use. The default lists the disks of Linux
+        minions over SSH (see ``get_linux_minion_disks``). Providers whose minions
+        have unmounted disks of their own (e.g. config drives) must leave them out.
+        """
+        return get_linux_minion_disks(minion_connection_info)
