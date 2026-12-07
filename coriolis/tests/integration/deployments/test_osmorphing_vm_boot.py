@@ -213,8 +213,7 @@ class OsMorphingVMBootTest(integration_base.ReplicaIntegrationTestBase):
                     "%s still references a stale OS-morphing loop device" % cfg,
                 )
 
-    @ddt.data(*_SCENARIOS)
-    def test_os_morph_and_boot(self, scenario):
+    def _run_scenario(self, scenario, clone_disks=True):
         scenario_config = self._exp_provider.get_scenario_config(scenario)
         guest_ssh = scenario_config.get("guest_ssh") or {}
         if not guest_ssh.get("username"):
@@ -259,7 +258,10 @@ class OsMorphingVMBootTest(integration_base.ReplicaIntegrationTestBase):
         )
         self.addCleanup(self._cleanup_provider_dst_devices, transfer.id)
 
-        deployment = self._execute_transfer_and_deployment(transfer=transfer)
+        deployment = self._execute_transfer_and_deployment(
+            deployment_kwargs={"clone_disks": clone_disks},
+            transfer=transfer,
+        )
         deployed_instance = deployment.instances[0]
 
         self._assert_os_release(deployed_instance, guest_ssh, scenario)
@@ -267,3 +269,14 @@ class OsMorphingVMBootTest(integration_base.ReplicaIntegrationTestBase):
         self._assert_grub_root_stable(deployed_instance, guest_ssh)
         if scenario.encryption == "luks":
             self._assert_luks_migration_state(deployed_instance, guest_ssh)
+
+    @ddt.data(*_SCENARIOS)
+    def test_os_morph_and_boot(self, scenario):
+        self._run_scenario(scenario)
+
+    def test_os_morph_and_boot_without_disk_cloning(self):
+        """Exercise OS morphing on the replica disks, without cloning them."""
+        scenario = osmorphing_scenarios.OsmorphingScenario(
+            "ubuntu", "24.04", "bios", "luks"
+        )
+        self._run_scenario(scenario, clone_disks=False)
