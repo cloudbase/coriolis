@@ -94,6 +94,30 @@ class OsMorphingVMBootTest(integration_base.ReplicaIntegrationTestBase):
             "Unexpected OS version after morphing: %r" % values.get("VERSION_ID"),
         )
 
+    def _assert_luks_migration_state(self, instance_name, guest_ssh):
+        """Check that the guest was actually OS-morphed.
+
+        An unmorphed source image also satisfies the OS release and package
+        checks, so LUKS scenarios need a migration-specific artifact.  The
+        firstboot cleanup removes the migration keyfile after a successful
+        boot, in which case its completion marker is checked instead.
+        """
+        command = (
+            "if sudo test -e /var/lib/coriolis/firstboot-complete; then "
+            "echo firstboot-complete; "
+            "elif sudo grep -qE '^[^#].*/etc/luks/coriolis_.*\\.key' "
+            "/etc/crypttab; then echo migration-keyfile; "
+            "else echo missing; fi"
+        )
+        result = self._exec(instance_name, guest_ssh, command)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn(
+            result.stdout.strip(),
+            ("firstboot-complete", "migration-keyfile"),
+            "Guest has no LUKS migration keyfile and no firstboot completion "
+            "marker; the deployed disk does not appear to be OS-morphed",
+        )
+
     def _detect_guest_pkg_manager(self, instance_name, guest_ssh):
         result = self._exec(
             instance_name,
@@ -241,3 +265,5 @@ class OsMorphingVMBootTest(integration_base.ReplicaIntegrationTestBase):
         self._assert_os_release(deployed_instance, guest_ssh, scenario)
         self._assert_packages_state(deployed_instance, guest_ssh, scenario)
         self._assert_grub_root_stable(deployed_instance, guest_ssh)
+        if scenario.encryption == "luks":
+            self._assert_luks_migration_state(deployed_instance, guest_ssh)
