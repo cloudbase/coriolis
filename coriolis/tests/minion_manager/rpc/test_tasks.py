@@ -1195,6 +1195,90 @@ class AllocateMinionMachineTaskTestCase(test_base.CoriolisBaseTestCase):
             expected_updated_values,
         )
 
+    @mock.patch.object(tasks.AllocateMinionMachineTask, '_execute_task')
+    @mock.patch.object(tasks.MinionManagerTaskEventMixin, '_get_minion_machine')
+    @mock.patch.object(tasks.MinionManagerTaskEventMixin, '_update_minion_machine')
+    @mock.patch.object(tasks.MinionManagerTaskEventMixin, '_add_minion_pool_event')
+    @mock.patch.object(
+        tasks.MinionManagerTaskEventMixin, '_set_minion_machine_allocation_status'
+    )
+    @mock.patch.object(tasks.BaseMinionManangerTask, 'execute')
+    def _test_execute_deletes_machine_removed_while_deployed(
+        self,
+        deletion_error,
+        mock_execute,
+        mock_set_minion_machine_allocation,
+        mock_add_minion_pool_event,
+        mock_update_minion_machine,
+        mock_get_minion_machine,
+        mock_execute_task,
+    ):
+        provider_properties = {
+            'instance_id': 'test_instance_id',
+            'password': 'test_password',
+            'pkey': 'test_pkey',
+        }
+        mock_get_minion_machine.return_value = self.minion_machine
+        mock_execute.return_value = {
+            'minion_connection_info': 'test_connection_info',
+            'minion_provider_properties': provider_properties,
+            'minion_backup_writer_connection_info': 'test_backup_writer_info',
+        }
+        # NOTE: e.g. the pool got force-deallocated meanwhile:
+        mock_update_minion_machine.side_effect = exception.NotFound(
+            "minion machine not found"
+        )
+        mock_execute_task.side_effect = deletion_error
+
+        # NOTE: a failed deletion does not hide the original error:
+        self.assertRaises(
+            exception.NotFound,
+            self.task.execute,
+            mock.sentinel.context,
+            mock.sentinel.origin,
+            mock.sentinel.destination,
+            self.task_info,
+        )
+
+        mock_execute_task.assert_called_once_with(
+            mock.sentinel.context,
+            self.task._task_id,
+            tasks.constants.TASK_TYPE_DELETE_SOURCE_MINION_MACHINE,
+            mock.sentinel.origin,
+            mock.sentinel.destination,
+            {
+                **self.task_info,
+                'minion_provider_properties': provider_properties,
+            },
+        )
+
+        return [
+            call.args[1]
+            for call in mock_add_minion_pool_event.call_args_list
+            if call.kwargs.get('level') == tasks.constants.TASK_EVENT_ERROR
+        ]
+
+    def test_execute_deletes_machine_removed_while_deployed(self):
+        error_events = self._test_execute_deletes_machine_removed_while_deployed(None)
+
+        self.assertEqual([], error_events)
+
+    def test_execute_deletion_of_machine_removed_while_deployed_fails(self):
+        with self.assertLogs(
+            'coriolis.minion_manager.rpc.tasks', level='ERROR'
+        ) as logs:
+            error_events = self._test_execute_deletes_machine_removed_while_deployed(
+                CoriolisTestException("deletion failure")
+            )
+
+        self.assertEqual(1, len(error_events))
+        self.assertIn('must be deleted manually', error_events[0])
+        self.assertEqual(1, len(logs.output))
+        self.assertIn('test_instance_id', logs.output[0])
+        for secret in ('test_password', 'test_pkey'):
+            self.assertNotIn(secret, logs.output[0])
+            self.assertNotIn(secret, error_events[0])
+
     @mock.patch.object(tasks.MinionManagerTaskEventMixin, '_get_minion_machine')
     def test_execute_when_allocation_status_is_not_uninitialized(
         self, mock_get_minion_machine
