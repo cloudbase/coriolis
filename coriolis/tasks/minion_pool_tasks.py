@@ -3,7 +3,7 @@
 
 from oslo_log import log as logging
 
-from coriolis import constants, events, exception
+from coriolis import constants, events, exception, utils
 from coriolis.providers import factory as providers_factory
 from coriolis.tasks import base
 
@@ -481,6 +481,48 @@ class _BaseVolumesMinionMachineAttachmentTask(base.TaskRunner):
     def _get_minion_task_info_field_mappings(cls):
         raise NotImplementedError("No minion task info field mappings provided.")
 
+    @classmethod
+    def _detaches_disks(cls):
+        """Whether the task detaches the disks from the minion machine, rather
+        than attaching them."""
+        return False
+
+    def _detach_disks_of_failed_attachment(
+        self,
+        ctxt,
+        provider,
+        connection_info,
+        minion_properties,
+        minion_connection_info,
+        volumes_info,
+    ):
+        """Detaches the disks of an attachment which did not complete.
+
+        The provider may have attached some of the disks before failing, and the
+        tasks detaching them only run once their attachment completed, so no
+        other task would detach them.
+        """
+        LOG.error(
+            "Failed to attach disks to the minion machine. Detaching them. "
+            "Error was: %s",
+            utils.get_exception_details(),
+        )
+        try:
+            provider.detach_volumes_from_minion(
+                ctxt,
+                connection_info,
+                minion_properties,
+                minion_connection_info,
+                volumes_info,
+            )
+        except Exception:
+            LOG.error(
+                "Failed to detach the disks of the failed attachment from the "
+                "minion machine. They may need manual cleanup: %s. Error was: %s",
+                volumes_info,
+                utils.get_exception_details(),
+            )
+
     def _check_missing_disk_op_result_keys(self, platform_to_target, disk_op_res):
         missing_result_props = [
             prop
@@ -516,13 +558,28 @@ class _BaseVolumesMinionMachineAttachmentTask(base.TaskRunner):
         minion_connection_info = task_info[
             self._get_minion_connection_info_task_info_field()
         ]
-        res = self._get_provider_disk_operation(provider)(
-            ctxt,
-            connection_info,
-            minion_properties,
-            minion_connection_info,
-            volumes_info,
-        )
+        try:
+            res = self._get_provider_disk_operation(provider)(
+                ctxt,
+                connection_info,
+                minion_properties,
+                minion_connection_info,
+                volumes_info,
+            )
+        except (Exception, KeyboardInterrupt):
+            # NOTE: the processes of cancelled tasks get interrupted, which raises
+            # a KeyboardInterrupt:
+            if not self._detaches_disks():
+                self._detach_disks_of_failed_attachment(
+                    ctxt,
+                    provider,
+                    connection_info,
+                    minion_properties,
+                    minion_connection_info,
+                    volumes_info,
+                )
+
+            raise
 
         self._check_missing_disk_op_result_keys(platform_to_target, res)
 
@@ -599,6 +656,10 @@ class DetachVolumesFromSourceMinionTask(AttachVolumesToSourceMinionTask):
     def _get_provider_disk_operation(cls, provider):
         return provider.detach_volumes_from_minion
 
+    @classmethod
+    def _detaches_disks(cls):
+        return True
+
 
 class AttachVolumesToDestinationMinionTask(_BaseAttachVolumesToTransferMinionTask):
     @classmethod
@@ -626,6 +687,10 @@ class DetachVolumesFromDestinationMinionTask(AttachVolumesToDestinationMinionTas
     @classmethod
     def _get_provider_disk_operation(cls, provider):
         return provider.detach_volumes_from_minion
+
+    @classmethod
+    def _detaches_disks(cls):
+        return True
 
 
 class AttachVolumesToOSMorphingMinionTask(_BaseVolumesMinionMachineAttachmentTask):
@@ -698,6 +763,10 @@ class DetachVolumesFromOSMorphingMinionTask(AttachVolumesToOSMorphingMinionTask)
     @classmethod
     def _get_provider_disk_operation(cls, provider):
         return provider.detach_volumes_from_minion
+
+    @classmethod
+    def _detaches_disks(cls):
+        return True
 
     @classmethod
     def _clear_mapped_minion_task_info_field(cls):

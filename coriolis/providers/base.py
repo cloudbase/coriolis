@@ -1376,6 +1376,12 @@ class _BaseMinionPoolProvider(metaclass=abc.ABCMeta):
         :param volumes_info: provider specific list of volumes, conforming
                              to volumes_info_schema.json
 
+        Volumes which are not attached to the minion must be skipped: if
+        "attach_volumes_to_minion" fails, the volumes passed to it get detached
+        right away, as some of them may have been attached before the failure.
+        As their attachment did not report where they got attached, the volumes
+        must be detached by their identity (e.g. the volume's ID).
+
         :returns: a dict containing the following fields
             * minion_properties - updated minion properties
             * volumes_info - updated volume info.
