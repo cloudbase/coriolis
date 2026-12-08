@@ -14,6 +14,7 @@ Subclasses must be run as root.
 
 import atexit
 import os
+import threading
 import time
 import unittest
 from typing import Any
@@ -121,9 +122,26 @@ class CoriolisIntegrationTestBase(test_base.CoriolisBaseTestCase):
 
             return original_call(self, ctxt, method, **kwargs)
 
-        patcher = mock.patch.object(messaging.RPCClient, method, _call)
+        self._patch_method(messaging.RPCClient, method, _call)
+
+    def _patch_method(self, obj, method_name, new):
+        """Replace the method of *obj* until the test ends.
+
+        Patching a method which is already patched chains the replacements, as
+        long as each of them calls the method it replaced.
+        """
+        patcher = mock.patch.object(obj, method_name, new)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def _wait_for(self, condition, timeout=300, message=""):
+        """Wait until *condition* returns true, failing the test on timeout."""
+        deadline = time.monotonic() + timeout
+        while not condition():
+            if time.monotonic() > deadline:
+                self.fail(f"Timed out waiting for {message}")
+
+            time.sleep(0.5)
 
     # Helpers for subclasses
     @classmethod
@@ -645,6 +663,38 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
             self._execute_and_wait(transfer_id)
 
         return checksummed_disks, sum(written)
+
+    def _get_dst_pool_machines(self):
+        """Return the machines of the destination minion pool."""
+        pool = db_api.get_minion_pool(
+            self._get_db_context(), self._dst_pool_id, include_machines=True
+        )
+
+        return pool.minion_machines
+
+    def _block_replication(self, transfer):
+        """Block the replication of the disks of the transfer's first instance
+        until released.
+
+        :returns: tuple of events: one set once the replication was reached,
+            the other one to set to release it.
+        """
+        reached, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        instance_name = transfer.instances[0]
+        provider_class = self._harness.exp_provider_class
+        original = provider_class.replicate_disks
+
+        def _replicate_disks(provider, ctxt, conn_info, src_env, instance, *args):
+            if instance == instance_name:
+                reached.set()
+                self.assertTrue(release.wait(timeout=600))
+
+            return original(provider, ctxt, conn_info, src_env, instance, *args)
+
+        self._patch_method(provider_class, "replicate_disks", _replicate_disks)
+
+        return reached, release
 
     def _start_executions(self, transfer_ids):
         """Start one execution per transfer id without waiting on any."""

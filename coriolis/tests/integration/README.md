@@ -179,7 +179,7 @@ sudo -E LD_LIBRARY_PATH=/path/to/native/libs \
 | `transfers/test_transfer.py` | Full replica transfer: initial sync, incremental after source mutation, byte-level device equality. |
 | `transfers/test_executions.py` | Execution CRUD, `shutdown_instances`, `auto_deploy`. |
 | `transfers/test_schedules.py` | Schedule CRUD and triggered execution. |
-| `transfers/test_minion_pool_cancellations.py` | Minions of cancelled transfer executions: the disks attached by tasks completing once force-cancelled get detached. |
+| `transfers/test_minion_pool_cancellations.py` | Minions of cancelled transfer executions: the allocations of executions cancelled while awaiting their minions neither take the minions of the transfer's next execution, nor fail it, and the disks attached by tasks completing once force-cancelled get detached. |
 | `deployments/test_deployment.py` | Create deployment from replica, CRUD, `clone_disks=False`, cancel. |
 | `deployments/test_osmorphing.py` | Deployment with `skip_os_morphing=False`; writes an Ubuntu 24.04 image to the source device and asserts a package is installed by the OS morphing step. |
 | `test_failure_recovery.py` | Injects an exception into `deploy_replica_target_resources`; asserts the execution reaches `ERROR`. |
