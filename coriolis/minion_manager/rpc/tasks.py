@@ -132,8 +132,14 @@ class _BaseReportMinionAllocationFailureForActionTask(
     reports a minion allocation failure to the conductor for the afferent
     transfer action."""
 
-    def __init__(self, action_id, **kwargs):
+    def __init__(self, action_id, minion_machine_ids=None, **kwargs):
+        """
+        :param minion_machine_ids: IDs of the machines of the allocation, which
+            get released if it fails. All the machines of the action get
+            released by default.
+        """
         self._action_id = action_id
+        self._minion_machine_ids = minion_machine_ids
         self._task_name = self._get_task_name(action_id)
         super(_BaseReportMinionAllocationFailureForActionTask, self).__init__(
             name=self._task_name, **kwargs
@@ -165,7 +171,7 @@ class _BaseReportMinionAllocationFailureForActionTask(
             flow_failures_str,
         )
         self._minion_manager_client.deallocate_minion_machines_for_action(
-            context, self._action_id
+            context, self._action_id, minion_machine_ids=self._minion_machine_ids
         )
         self._report_machine_allocation_failure(
             context, self._action_id, flow_failures_str

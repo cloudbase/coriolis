@@ -148,7 +148,7 @@ class MinionManagerClientTestCase(test_base.CoriolisRPCClientTestCase):
         )
 
     def test_deallocate_minion_machines_for_action(self):
-        args = {"action_id": "test_id"}
+        args = {"action_id": "test_id", "minion_machine_ids": ["m1"]}
         self._test(
             self.client.deallocate_minion_machines_for_action,
             args,

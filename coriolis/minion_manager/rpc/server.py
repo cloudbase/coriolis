@@ -640,6 +640,7 @@ class MinionManagerServerEndpoint(object):
         )
 
     def allocate_minion_machines_for_transfer(self, ctxt, transfer):
+        allocated_machine_ids = set()
         try:
             self._run_machine_allocation_subflow_for_action(
                 ctxt,
@@ -647,17 +648,26 @@ class MinionManagerServerEndpoint(object):
                 constants.TRANSFER_ACTION_TYPE_TRANSFER,
                 include_transfer_minions=True,
                 include_osmorphing_minions=False,
+                allocated_machine_ids=allocated_machine_ids,
             )
         except Exception as ex:
             LOG.warn(
                 "Error occurred while allocating minion machines for "
-                "Transfer with ID '%s'. Removing all allocations. "
-                "Error was: %s" % (transfer['id'], utils.get_exception_details())
+                "Transfer with ID '%s'. Removing the allocations which "
+                "failed. Error was: %s"
+                % (transfer['id'], utils.get_exception_details())
             )
+            # NOTE: the other machines of the action are left alone, as they
+            # may be allocated for its other executions:
             self._cleanup_machines_with_statuses_for_action(
-                ctxt, transfer['id'], [constants.MINION_MACHINE_STATUS_UNINITIALIZED]
+                ctxt,
+                transfer['id'],
+                [constants.MINION_MACHINE_STATUS_UNINITIALIZED],
+                minion_machine_ids=sorted(allocated_machine_ids),
             )
-            self.deallocate_minion_machines_for_action(ctxt, transfer['id'])
+            self.deallocate_minion_machines_for_action(
+                ctxt, transfer['id'], minion_machine_ids=sorted(allocated_machine_ids)
+            )
             (
                 self._rpc_conductor_client.report_transfer_minions_allocation_error(
                     ctxt, transfer['id'], str(ex)
@@ -672,6 +682,7 @@ class MinionManagerServerEndpoint(object):
         include_transfer_minions=True,
         include_osmorphing_minions=True,
     ):
+        allocated_machine_ids = set()
         try:
             self._run_machine_allocation_subflow_for_action(
                 ctxt,
@@ -679,17 +690,26 @@ class MinionManagerServerEndpoint(object):
                 constants.TRANSFER_ACTION_TYPE_DEPLOYMENT,
                 include_transfer_minions=include_transfer_minions,
                 include_osmorphing_minions=include_osmorphing_minions,
+                allocated_machine_ids=allocated_machine_ids,
             )
         except Exception as ex:
             LOG.warn(
                 "Error occurred while allocating minion machines for "
-                "Deployment with ID '%s'. Removing all allocations. "
-                "Error was: %s" % (deployment['id'], utils.get_exception_details())
+                "Deployment with ID '%s'. Removing the allocations which "
+                "failed. Error was: %s"
+                % (deployment['id'], utils.get_exception_details())
             )
+            # NOTE: the other machines of the action are left alone, as they
+            # may be allocated for its other executions:
             self._cleanup_machines_with_statuses_for_action(
-                ctxt, deployment['id'], [constants.MINION_MACHINE_STATUS_UNINITIALIZED]
+                ctxt,
+                deployment['id'],
+                [constants.MINION_MACHINE_STATUS_UNINITIALIZED],
+                minion_machine_ids=sorted(allocated_machine_ids),
             )
-            self.deallocate_minion_machines_for_action(ctxt, deployment['id'])
+            self.deallocate_minion_machines_for_action(
+                ctxt, deployment['id'], minion_machine_ids=sorted(allocated_machine_ids)
+            )
             (
                 self._rpc_conductor_client.report_deployment_minions_allocation_error(
                     ctxt, deployment['id'], str(ex)
@@ -969,13 +989,21 @@ class MinionManagerServerEndpoint(object):
         action_type,
         include_transfer_minions=True,
         include_osmorphing_minions=True,
+        allocated_machine_ids=None,
     ):
         """Defines and starts a taskflow subflow for allocating minion
         machines for the given action.
         If there are no more minion machines available, upscaling will occur.
         Also adds to the DB/marks as allocated any minion machines on the
         spot.
+
+        :param allocated_machine_ids: set to which the IDs of the machines get
+            added as soon as they are allocated to the action, so that they can
+            be released if failing.
         """
+        if allocated_machine_ids is None:
+            allocated_machine_ids = set()
+
         required_action_properties = [
             'id',
             'instances',
@@ -1031,9 +1059,6 @@ class MinionManagerServerEndpoint(object):
         instance_machine_allocations = {
             instance: {} for instance in action['instances']
         }
-
-        # add allocation failure reporting task:
-        main_allocation_flow.add(allocation_failure_reporting_task_class(action['id']))
 
         # define subflow for all the pool minions allocations:
         machines_subflow = unordered_flow.Flow(
@@ -1096,6 +1121,11 @@ class MinionManagerServerEndpoint(object):
                     )
                 )
                 machines_subflow.add(allocations_subflow_result['flow'])
+                allocated_machine_ids.update(
+                    allocations_subflow_result[
+                        'action_instance_minion_allocation_mappings'
+                    ].values()
+                )
 
                 # register each instances' origin minion:
                 source_machine_allocations = allocations_subflow_result[
@@ -1149,6 +1179,11 @@ class MinionManagerServerEndpoint(object):
                     )
                 )
                 machines_subflow.add(allocations_subflow_result['flow'])
+                allocated_machine_ids.update(
+                    allocations_subflow_result[
+                        'action_instance_minion_allocation_mappings'
+                    ].values()
+                )
                 destination_machine_allocations = allocations_subflow_result[
                     'action_instance_minion_allocation_mappings'
                 ]
@@ -1242,6 +1277,11 @@ class MinionManagerServerEndpoint(object):
                         )
                     )
                     machines_subflow.add(allocations_subflow_result['flow'])
+                    allocated_machine_ids.update(
+                        allocations_subflow_result[
+                            'action_instance_minion_allocation_mappings'
+                        ].values()
+                    )
 
                     # register each instances' osmorphing minion:
                     osmorphing_machine_allocations = allocations_subflow_result[
@@ -1255,8 +1295,14 @@ class MinionManagerServerEndpoint(object):
                             'osmorphing_minion_id'
                         ] = allocated_minion_id
 
-        # add the machines subflow to the main flow:
-        main_allocation_flow.add(machines_subflow)
+        # add the allocation failure reporting task, which only releases the
+        # machines of this allocation, followed by the machines subflow:
+        main_allocation_flow.add(
+            allocation_failure_reporting_task_class(
+                action['id'], minion_machine_ids=sorted(allocated_machine_ids)
+            ),
+            machines_subflow,
+        )
 
         # add final task to report minion machine availablity
         # to the conductor at the end of the flow:
@@ -1306,10 +1352,18 @@ class MinionManagerServerEndpoint(object):
         return main_allocation_flow
 
     def _cleanup_machines_with_statuses_for_action(
-        self, ctxt, action_id, targeted_statuses, exclude_pools=None
+        self,
+        ctxt,
+        action_id,
+        targeted_statuses,
+        exclude_pools=None,
+        minion_machine_ids=None,
     ):
         """Deletes all minion machines which are marked with the given
         from the DB.
+
+        :param minion_machine_ids: IDs of the only machines to delete, such as
+            the ones of a failed allocation. All of them by default.
         """
         if exclude_pools is None:
             exclude_pools = []
@@ -1322,6 +1376,11 @@ class MinionManagerServerEndpoint(object):
 
         pool_machine_mappings = {}
         for machine in machines:
+            if minion_machine_ids is not None and (
+                machine.id not in minion_machine_ids
+            ):
+                continue
+
             if machine.allocation_status not in targeted_statuses:
                 LOG.debug(
                     "Skipping deletion of machine '%s' from pool '%s' as "
@@ -1406,11 +1465,21 @@ class MinionManagerServerEndpoint(object):
                 "Successfully deallocated minion machine with '%s'.", minion_machine.id
             )
 
-    def deallocate_minion_machines_for_action(self, ctxt, action_id):
+    def deallocate_minion_machines_for_action(
+        self, ctxt, action_id, minion_machine_ids=None
+    ):
+        """Releases the minion machines allocated to the action.
 
-        allocated_minion_machines = db_api.get_minion_machines(
-            ctxt, allocated_action_id=action_id
-        )
+        :param minion_machine_ids: IDs of the only machines to release, such as
+            the ones of a failed allocation. All of them by default.
+        """
+        allocated_minion_machines = [
+            machine
+            for machine in db_api.get_minion_machines(
+                ctxt, allocated_action_id=action_id
+            )
+            if minion_machine_ids is None or machine.id in minion_machine_ids
+        ]
 
         if not allocated_minion_machines:
             LOG.debug(

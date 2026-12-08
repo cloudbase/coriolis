@@ -212,7 +212,7 @@ class BaseReportMinionAllocationFailureForActionTaskTestCase(
     def setUp(self, mock_get_task_name):
         super(BaseReportMinionAllocationFailureForActionTaskTestCase, self).setUp()
         self.task = tasks._BaseReportMinionAllocationFailureForActionTask(
-            mock.sentinel.action_id
+            mock.sentinel.action_id, minion_machine_ids=mock.sentinel.machine_ids
         )
 
     def test_execute(self):
@@ -232,8 +232,11 @@ class BaseReportMinionAllocationFailureForActionTaskTestCase(
         result = self.task.revert(mock.sentinel.context, mock.sentinel.flow_failures)
         self.assertIsNone(result)
 
+        # NOTE: only the machines of the allocation get released:
         mock_deallocate_minion_machines_for_action.assert_called_once_with(
-            mock.sentinel.context, mock.sentinel.action_id
+            mock.sentinel.context,
+            mock.sentinel.action_id,
+            minion_machine_ids=mock.sentinel.machine_ids,
         )
         mock_report_machine_allocation_failure.assert_called_once_with(
             mock.sentinel.context, mock.sentinel.action_id, "No flow failures provided."
