@@ -277,7 +277,9 @@ class ReportMinionAllocationFailureForReplicaTaskTestCase(
     def setUp(self):
         super(ReportMinionAllocationFailureForReplicaTaskTestCase, self).setUp()
         self.action_id = mock.sentinel.action_id
-        self.task = tasks.ReportMinionAllocationFailureForReplicaTask(self.action_id)
+        self.task = tasks.ReportMinionAllocationFailureForReplicaTask(
+            self.action_id, execution_id=mock.sentinel.execution_id
+        )
 
     def test_get_task_name(self):
         result = self.task._get_task_name(self.action_id)
@@ -293,7 +295,10 @@ class ReportMinionAllocationFailureForReplicaTaskTestCase(
 
         self.assertIsNone(result)
         mock_report_transfer_minions_allocation_error.assert_called_once_with(
-            mock.sentinel.context, self.action_id, mock.sentinel.failure_str
+            mock.sentinel.context,
+            self.action_id,
+            mock.sentinel.failure_str,
+            execution_id=mock.sentinel.execution_id,
         )
 
 
@@ -554,7 +559,9 @@ class ConfirmMinionAllocationForReplicaTaskTestCase(test_base.CoriolisBaseTestCa
     def setUp(self):
         super(ConfirmMinionAllocationForReplicaTaskTestCase, self).setUp()
         self.task = tasks.ConfirmMinionAllocationForReplicaTask(
-            mock.sentinel.action_id, mock.sentinel.allocate_machine_id_mappings
+            mock.sentinel.action_id,
+            mock.sentinel.allocate_machine_id_mappings,
+            execution_id=mock.sentinel.execution_id,
         )
 
     def test__get_action_label(self):
@@ -584,6 +591,7 @@ class ConfirmMinionAllocationForReplicaTaskTestCase(test_base.CoriolisBaseTestCa
             mock.sentinel.context,
             mock.sentinel.action_id,
             mock.sentinel.machine_allocations,
+            execution_id=mock.sentinel.execution_id,
         )
 
 

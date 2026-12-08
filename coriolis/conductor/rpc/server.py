@@ -1340,7 +1340,7 @@ class ConductorServerEndpoint(object):
         )
         if uses_minion_pools:
             self._minion_manager_client.allocate_minion_machines_for_transfer(
-                ctxt, transfer
+                ctxt, transfer, execution_id=execution.id
             )
             self._set_tasks_execution_status(
                 ctxt, execution, constants.EXECUTION_STATUS_AWAITING_MINION_ALLOCATIONS
@@ -2262,10 +2262,27 @@ class ConductorServerEndpoint(object):
             )
         return deployment.executions[0]
 
+    @staticmethod
+    def _check_minion_allocations_execution(transfer, last_execution, execution_id):
+        # NOTE: the allocations of executions cancelled while awaiting their
+        # minions keep running, even once the transfer gets executed again:
+        if execution_id and last_execution.id != execution_id:
+            raise exception.InvalidTransferState(
+                "Minion machine allocations for execution '%s' of Transfer '%s' "
+                "refused, as its last execution is '%s'."
+                % (execution_id, transfer.id, last_execution.id)
+            )
+
     @transfer_synchronized
     def confirm_transfer_minions_allocation(
-        self, ctxt, transfer_id, minion_machine_allocations
+        self, ctxt, transfer_id, minion_machine_allocations, execution_id=None
     ):
+        """Starts the tasks of the transfer's execution awaiting the allocated
+        minion machines.
+
+        :param execution_id: ID of the execution which the minion machines were
+            allocated for, which must be the last one of the transfer.
+        """
         transfer = self._get_transfer(ctxt, transfer_id, include_task_info=True)
 
         awaiting_minions_status = constants.EXECUTION_STATUS_AWAITING_MINION_ALLOCATIONS
@@ -2282,6 +2299,9 @@ class ConductorServerEndpoint(object):
                 "Transfer with ID '%s' has no existing Transfer "
                 "executions." % transfer.id
             )
+        self._check_minion_allocations_execution(
+            transfer, last_transfer_execution, execution_id
+        )
         self._update_task_info_for_minion_allocations(
             ctxt, transfer, minion_machine_allocations
         )
@@ -2293,8 +2313,13 @@ class ConductorServerEndpoint(object):
 
     @transfer_synchronized
     def report_transfer_minions_allocation_error(
-        self, ctxt, transfer_id, minion_allocation_error_details
+        self, ctxt, transfer_id, minion_allocation_error_details, execution_id=None
     ):
+        """Fails the transfer's execution awaiting its minion machines.
+
+        :param execution_id: ID of the execution which the minion machines were
+            being allocated for, which must be the last one of the transfer.
+        """
         transfer = self._get_transfer(ctxt, transfer_id)
         awaiting_minions_status = constants.EXECUTION_STATUS_AWAITING_MINION_ALLOCATIONS
         if transfer.last_execution_status != awaiting_minions_status:
@@ -2310,6 +2335,9 @@ class ConductorServerEndpoint(object):
                 "Transfer with ID '%s' has no existing Transfer "
                 "executions." % transfer.id
             )
+        self._check_minion_allocations_execution(
+            transfer, last_transfer_execution, execution_id
+        )
         LOG.warn(
             "Error occurred while allocating minion machines for Transfer "
             "'%s'. Cancelling the current Transfer Execution ('%s'). "
