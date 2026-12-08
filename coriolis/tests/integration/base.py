@@ -620,11 +620,20 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
 
         self._assertMinionPoolsHealthy()
 
-    def _execute_transfer_and_deployment(self, deployment_kwargs=None, transfer=None):
+    def _execute_transfer_and_deployment(
+        self, deployment_kwargs=None, transfer=None, timeout=1800
+    ):
+        """Execute a transfer, then deploy it with OS morphing enabled.
+
+        OS morphing is substantially slower than a plain transfer: the
+        worker has to unlock encrypted disks, install packages and rebuild
+        the initramfs. The default 600s transfer timeout is too short for
+        the slower distros, so allow 30 minutes for both phases.
+        """
         deployment_kwargs = dict(deployment_kwargs or {})
         transfer = transfer or self._transfer
 
-        self._execute_and_wait(transfer.id)
+        self._execute_and_wait(transfer.id, timeout=timeout)
 
         # Reuse the transfer's destination pool for the OS Morphing phase too, unless
         # the test class opts out. Callers that need a specific OS Morphing pool can
@@ -644,7 +653,7 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
             **deployment_kwargs,
         )
         self.addCleanup(self._cleanup_deployment, deployment.id, deployment.instances)
-        self.assertDeploymentCompleted(deployment.id)
+        self.assertDeploymentCompleted(deployment.id, timeout=timeout)
 
         return deployment
 
