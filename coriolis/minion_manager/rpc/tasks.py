@@ -195,6 +195,16 @@ class ReportMinionAllocationFailureForMigrationTask(
 class ReportMinionAllocationFailureForReplicaTask(
     _BaseReportMinionAllocationFailureForActionTask
 ):
+    def __init__(self, action_id, execution_id=None, **kwargs):
+        """
+        :param execution_id: ID of the transfer execution which the machines
+            were being allocated for, if any.
+        """
+        self._execution_id = execution_id
+        super(ReportMinionAllocationFailureForReplicaTask, self).__init__(
+            action_id, **kwargs
+        )
+
     def _get_task_name(self, action_id):
         return MINION_POOL_REPORT_REPLICA_ALLOCATION_FAILURE_TASK_NAME_FORMAT % (
             action_id
@@ -202,7 +212,7 @@ class ReportMinionAllocationFailureForReplicaTask(
 
     def _report_machine_allocation_failure(self, context, action_id, failure_str):
         self._conductor_client.report_transfer_minions_allocation_error(
-            context, action_id, failure_str
+            context, action_id, failure_str, execution_id=self._execution_id
         )
 
 
@@ -454,6 +464,18 @@ class ConfirmMinionAllocationForMigrationTask(
 
 
 class ConfirmMinionAllocationForReplicaTask(_BaseConfirmMinionAllocationForActionTask):
+    def __init__(
+        self, action_id, allocated_machine_id_mappings, execution_id=None, **kwargs
+    ):
+        """
+        :param execution_id: ID of the transfer execution which the machines
+            were allocated for, if any.
+        """
+        self._execution_id = execution_id
+        super(ConfirmMinionAllocationForReplicaTask, self).__init__(
+            action_id, allocated_machine_id_mappings, **kwargs
+        )
+
     def _get_action_label(self):
         return "replica"
 
@@ -466,7 +488,7 @@ class ConfirmMinionAllocationForReplicaTask(_BaseConfirmMinionAllocationForActio
         self, context, action_id, machine_allocations
     ):
         self._conductor_client.confirm_transfer_minions_allocation(
-            context, action_id, machine_allocations
+            context, action_id, machine_allocations, execution_id=self._execution_id
         )
 
 

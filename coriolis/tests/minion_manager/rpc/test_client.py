@@ -118,7 +118,7 @@ class MinionManagerClientTestCase(test_base.CoriolisRPCClientTestCase):
         self._test(self.client.validate_minion_pool_selections_for_action, args)
 
     def test_allocate_minion_machines_for_transfer(self):
-        args = {"transfer": "test_transfer"}
+        args = {"transfer": "test_transfer", "execution_id": "test_execution_id"}
         self._test(
             self.client.allocate_minion_machines_for_transfer,
             args,

@@ -639,7 +639,12 @@ class MinionManagerServerEndpoint(object):
             strutils.mask_dict_password(action),
         )
 
-    def allocate_minion_machines_for_transfer(self, ctxt, transfer):
+    def allocate_minion_machines_for_transfer(self, ctxt, transfer, execution_id=None):
+        """Allocates minion machines to the transfer.
+
+        :param execution_id: ID of the transfer's execution awaiting them, which
+            the conductor only accepts them for while it is its last one.
+        """
         allocated_machine_ids = set()
         try:
             self._run_machine_allocation_subflow_for_action(
@@ -649,6 +654,7 @@ class MinionManagerServerEndpoint(object):
                 include_transfer_minions=True,
                 include_osmorphing_minions=False,
                 allocated_machine_ids=allocated_machine_ids,
+                execution_id=execution_id,
             )
         except Exception as ex:
             LOG.warn(
@@ -670,7 +676,7 @@ class MinionManagerServerEndpoint(object):
             )
             (
                 self._rpc_conductor_client.report_transfer_minions_allocation_error(
-                    ctxt, transfer['id'], str(ex)
+                    ctxt, transfer['id'], str(ex), execution_id=execution_id
                 )
             )
             raise
@@ -990,6 +996,7 @@ class MinionManagerServerEndpoint(object):
         include_transfer_minions=True,
         include_osmorphing_minions=True,
         allocated_machine_ids=None,
+        execution_id=None,
     ):
         """Defines and starts a taskflow subflow for allocating minion
         machines for the given action.
@@ -1000,6 +1007,8 @@ class MinionManagerServerEndpoint(object):
         :param allocated_machine_ids: set to which the IDs of the machines get
             added as soon as they are allocated to the action, so that they can
             be released if failing.
+        :param execution_id: ID of the transfer execution which the machines get
+            allocated for, if any.
         """
         if allocated_machine_ids is None:
             allocated_machine_ids = set()
@@ -1019,7 +1028,9 @@ class MinionManagerServerEndpoint(object):
         machines_allocation_subflow_name_format = None
         machine_action_allocation_subflow_name_format = None
         allocation_failure_reporting_task_class = None
+        allocation_failure_reporting_task_kwargs = {}
         allocation_confirmation_reporting_task_class = None
+        allocation_confirmation_reporting_task_kwargs = {}
         if action_type == constants.TRANSFER_ACTION_TYPE_DEPLOYMENT:
             allocation_flow_name_format = (
                 minion_mgr_tasks.MINION_POOL_MIGRATION_ALLOCATION_FLOW_NAME_FORMAT
@@ -1041,9 +1052,13 @@ class MinionManagerServerEndpoint(object):
             allocation_failure_reporting_task_class = (
                 minion_mgr_tasks.ReportMinionAllocationFailureForReplicaTask
             )
+            allocation_failure_reporting_task_kwargs = {"execution_id": execution_id}
             allocation_confirmation_reporting_task_class = (
                 minion_mgr_tasks.ConfirmMinionAllocationForReplicaTask
             )
+            allocation_confirmation_reporting_task_kwargs = {
+                "execution_id": execution_id
+            }
             machines_allocation_subflow_name_format = (
                 minion_mgr_tasks.MINION_POOL_REPLICA_ALLOCATION_SUBFLOW_NAME_FORMAT
             )
@@ -1299,7 +1314,9 @@ class MinionManagerServerEndpoint(object):
         # machines of this allocation, followed by the machines subflow:
         main_allocation_flow.add(
             allocation_failure_reporting_task_class(
-                action['id'], minion_machine_ids=sorted(allocated_machine_ids)
+                action['id'],
+                minion_machine_ids=sorted(allocated_machine_ids),
+                **allocation_failure_reporting_task_kwargs,
             ),
             machines_subflow,
         )
@@ -1308,7 +1325,9 @@ class MinionManagerServerEndpoint(object):
         # to the conductor at the end of the flow:
         main_allocation_flow.add(
             allocation_confirmation_reporting_task_class(
-                action['id'], instance_machine_allocations
+                action['id'],
+                instance_machine_allocations,
+                **allocation_confirmation_reporting_task_kwargs,
             )
         )
 

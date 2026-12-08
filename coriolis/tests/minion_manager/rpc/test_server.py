@@ -364,10 +364,12 @@ class MinionManagerServerEndpointTestCase(test_base.CoriolisBaseTestCase):
         (
             "allocate_minion_machines_for_transfer",
             "report_transfer_minions_allocation_error",
+            {"execution_id": "e1"},
         ),
         (
             "allocate_minion_machines_for_deployment",
             "report_deployment_minions_allocation_error",
+            {},
         ),
     )
     @ddt.unpack
@@ -386,6 +388,7 @@ class MinionManagerServerEndpointTestCase(test_base.CoriolisBaseTestCase):
         self,
         allocate_method_name,
         report_method_name,
+        kwargs,
         mock_run_allocation_subflow,
         mock_cleanup_machines,
         mock_deallocate,
@@ -403,6 +406,7 @@ class MinionManagerServerEndpointTestCase(test_base.CoriolisBaseTestCase):
             getattr(self.server, allocate_method_name),
             mock.sentinel.context,
             {"id": "action1"},
+            **kwargs,
         )
 
         # NOTE: only the machines of this allocation get released, as the other
@@ -418,7 +422,7 @@ class MinionManagerServerEndpointTestCase(test_base.CoriolisBaseTestCase):
         )
         getattr(
             self.server._conductor_client_instance, report_method_name
-        ).assert_called_once_with(mock.sentinel.context, "action1", "err")
+        ).assert_called_once_with(mock.sentinel.context, "action1", "err", **kwargs)
 
     @mock.patch.object(server.MinionManagerServerEndpoint, "_taskflow_runner")
     @mock.patch.object(
@@ -461,15 +465,22 @@ class MinionManagerServerEndpointTestCase(test_base.CoriolisBaseTestCase):
             constants.TRANSFER_ACTION_TYPE_TRANSFER,
             include_osmorphing_minions=False,
             allocated_machine_ids=allocated_machine_ids,
+            execution_id="e1",
         )
 
         self.assertEqual({"m1", "m2"}, allocated_machine_ids)
         # NOTE: a failed allocation only releases its own machines:
-        report_task = list(flow)[0]
+        report_task, _, confirm_task = list(flow)
         self.assertIsInstance(
             report_task, minion_mgr_tasks.ReportMinionAllocationFailureForReplicaTask
         )
         self.assertEqual(["m1", "m2"], report_task._minion_machine_ids)
+        # NOTE: the allocation is only accepted for the execution awaiting it:
+        self.assertIsInstance(
+            confirm_task, minion_mgr_tasks.ConfirmMinionAllocationForReplicaTask
+        )
+        self.assertEqual("e1", report_task._execution_id)
+        self.assertEqual("e1", confirm_task._execution_id)
         mock_taskflow_runner.run_flow_in_background.assert_called_once_with(
             flow, store={"context": mock.sentinel.context}
         )
