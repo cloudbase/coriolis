@@ -11,6 +11,7 @@ target_conn_info that BackupWritersFactory expects.
 
 import os
 import unittest
+import uuid
 
 from oslo_log import log as logging
 
@@ -191,10 +192,14 @@ class TestImportProvider(
                 )
                 continue
 
+            device = test_utils.create_loop_device(disk["size_bytes"])
             result.append(
                 {
                     "disk_id": disk["id"],
-                    "volume_dev": test_utils.create_loop_device(disk["size_bytes"]),
+                    "volume_dev": device,
+                    "host_device": device,
+                    # Akin to a cloud volume's serial number:
+                    "disk_serial": uuid.uuid4().hex,
                 }
             )
 
@@ -205,7 +210,11 @@ class TestImportProvider(
     ):
         # Non-owners of shared disks do not write any data. Those disks do not
         # have any "volume_dev" info, so there is nothing to attach.
-        devices = [vol["volume_dev"] for vol in volumes_info if vol.get("volume_dev")]
+        devices = [
+            common.get_host_device(vol)
+            for vol in volumes_info
+            if common.get_host_device(vol)
+        ]
         data_transfer_mechanism = target_environment.get(
             "data_transfer_mechanism", backup_writers.DATA_TRANSFER_MECHANISM_HTTPS
         )
@@ -274,7 +283,7 @@ class TestImportProvider(
         self, ctxt, connection_info, target_environment, volumes_info
     ):
         for vol in volumes_info:
-            device = vol.get('volume_dev')
+            device = common.get_host_device(vol)
             if device and os.path.exists(device):
                 test_utils.remove_loop_device(device)
         return volumes_info
@@ -305,7 +314,11 @@ class TestImportProvider(
         volumes_info,
         clone_disks,
     ):
-        devices = [vol["volume_dev"] for vol in volumes_info if vol.get("volume_dev")]
+        devices = [
+            common.get_host_device(vol)
+            for vol in volumes_info
+            if common.get_host_device(vol)
+        ]
         info = {"devices": devices}
 
         passphrase = target_environment.get(constants.ENCRYPTED_DISKS_PASS)

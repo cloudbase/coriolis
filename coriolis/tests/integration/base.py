@@ -524,8 +524,11 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
         transfer = db_api.get_transfer(ctxt, self._transfer.id, include_task_info=True)
         info = transfer.get("info", {}).get(self._instance_name, {})
         for vol in info.get("volumes_info", []):
-            if vol.get("volume_dev"):
-                return vol["volume_dev"]
+            # NOTE: the in-tree test provider's "volume_dev" is the path inside
+            # the minion the disk was last attached to:
+            device = vol.get("host_device") or vol.get("volume_dev")
+            if device:
+                return device
 
         return None
 
