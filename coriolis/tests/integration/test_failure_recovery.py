@@ -195,3 +195,67 @@ class MinionPoolAllocationFailureTest(
             "allocation failure: %s"
             % [(m.id, m.allocation_status) for m in pool.minion_machines],
         )
+
+
+class MinionDiskAttachmentFailureTest(
+    base.DedicatedMinionPoolsMixin,
+    base.DestinationMinionPoolTestBase,
+    base.ReplicaIntegrationTestBase,
+):
+    """Disks of minion attachments which fail once the disks got attached.
+
+    The tasks detaching the disks only run once their attachment completed, so
+    the failing attachments must detach them. Breaks its pool's disk attachments,
+    so it needs a dedicated pool rather than the shared one.
+    """
+
+    _CREATE_SRC_MINION_POOL = False
+
+    def _fail_attachments(self):
+        """Make the import provider fail to attach disks to minions once it
+        attached them.
+
+        :returns: list of the volumes of the failed attachments.
+        """
+        provider_class = self._harness.imp_provider_class
+        original = provider_class.attach_volumes_to_minion
+        failed = []
+
+        def _attach(provider, *args):
+            res = original(provider, *args)
+            failed.append(res["volumes_info"])
+            raise Exception("Injected minion disk attachment failure")
+
+        patcher = mock.patch.object(provider_class, "attach_volumes_to_minion", _attach)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        return failed
+
+    def test_failed_transfer_attachment_detached(self):
+        failed = self._fail_attachments()
+
+        execution = self._client.transfer_executions.create(
+            self._transfer.id, shutdown_instances=False
+        )
+        self.assertExecutionErrored(execution.id)
+
+        self.assertEqual(1, len(failed))
+        self.assertEqual([], self._get_pool_leaks(self._dst_pool_id))
+
+    def test_failed_osmorphing_attachment_detached(self):
+        self._execute_and_wait(self._transfer.id)
+        failed = self._fail_attachments()
+
+        deployment = self._client.deployments.create_from_transfer(
+            self._transfer.id,
+            skip_os_morphing=False,
+            instance_osmorphing_minion_pool_mappings={
+                self._instance_name: self._dst_pool_id,
+            },
+        )
+        self.addCleanup(self._cleanup_deployment, deployment.id, deployment.instances)
+        self.assertDeploymentErrored(deployment.id)
+
+        self.assertEqual(1, len(failed))
+        self.assertEqual([], self._get_pool_leaks(self._dst_pool_id))

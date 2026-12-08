@@ -471,6 +471,73 @@ class _BaseVolumesMinionMachineAttachmentTask(CoriolisBaseMinionPoolTaskTestCase
             self.task_info['volumes_info'],
         )
 
+    def _run_task(self):
+        return self.task_runner._run(
+            mock.sentinel.ctxt,
+            mock.sentinel.minion_pool_machine_id,
+            mock.sentinel.origin,
+            self.destination,
+            self.task_info,
+            mock.sentinel.event_handler,
+        )
+
+    @ddt.data(Exception("attachment failure"), KeyboardInterrupt())
+    def test__run_failed_attachment_detached(self, error):
+        # NOTE: the processes of cancelled tasks get interrupted:
+        prov_fun = self.provider_disk_op.return_value
+        prov_fun.side_effect = error
+        provider = self.mock_get_provider.return_value
+
+        self.assertRaises(type(error), self._run_task)
+
+        provider.detach_volumes_from_minion.assert_called_once_with(
+            mock.sentinel.ctxt,
+            self.mock_get_conn_info.return_value,
+            self.task_info[MOCK_MINION_PROPS_TASK_INFO_FIELD],
+            self.task_info[MOCK_MINION_CONN_INFO_FIELD],
+            self.task_info['volumes_info'],
+        )
+
+    def test__run_failed_attachment_detachment_fails(self):
+        prov_fun = self.provider_disk_op.return_value
+        prov_fun.side_effect = exception.CoriolisException("attachment failure")
+        provider = self.mock_get_provider.return_value
+        provider.detach_volumes_from_minion.side_effect = Exception(
+            "detachment failure"
+        )
+
+        self.assertRaisesRegex(
+            exception.CoriolisException, "attachment failure", self._run_task
+        )
+
+        provider.detach_volumes_from_minion.assert_called_once()
+
+    @mock.patch.object(
+        mp_tasks._BaseVolumesMinionMachineAttachmentTask,
+        '_detaches_disks',
+        return_value=True,
+    )
+    def test__run_failed_detachment_not_detached_again(self, mock_detaches_disks):
+        prov_fun = self.provider_disk_op.return_value
+        prov_fun.side_effect = Exception("detachment failure")
+        provider = self.mock_get_provider.return_value
+
+        self.assertRaises(Exception, self._run_task)
+
+        provider.detach_volumes_from_minion.assert_not_called()
+
+    @ddt.data(
+        (mp_tasks.AttachVolumesToSourceMinionTask, False),
+        (mp_tasks.DetachVolumesFromSourceMinionTask, True),
+        (mp_tasks.AttachVolumesToDestinationMinionTask, False),
+        (mp_tasks.DetachVolumesFromDestinationMinionTask, True),
+        (mp_tasks.AttachVolumesToOSMorphingMinionTask, False),
+        (mp_tasks.DetachVolumesFromOSMorphingMinionTask, True),
+    )
+    @ddt.unpack
+    def test__detaches_disks(self, task_class, expected):
+        self.assertEqual(expected, task_class._detaches_disks())
+
 
 class _BaseAttachVolumesToTransferMinionTaskTestCase(test_base.CoriolisBaseTestCase):
     def test_get_required_task_info_properties(self):
