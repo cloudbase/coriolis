@@ -10,8 +10,10 @@ Exercises minion-pool operations via the Coriolis REST API:
   deallocate -> wait for DEALLOCATED -> delete)
 """
 
+import threading
 import time
 import unittest
+from unittest import mock
 
 from oslo_config import cfg
 
@@ -533,4 +535,83 @@ class MinionPoolRefreshCronStartupTest(base.DestinationMinionPoolTestBase):
             "Expected refresh cron jobs to be registered on startup for pre-existing "
             "allocated pool '%s', got jobs: %s"
             % (pool.id, list(new_endpoint._cron._jobs)),
+        )
+
+
+class ForceDeallocatedPoolMinionCreationTest(
+    base.DedicatedMinionPoolsMixin,
+    base.DestinationMinionPoolTestBase,
+    base.ReplicaIntegrationTestBase,
+):
+    """Minions created for transfers while their pool gets force-deallocated.
+
+    The force-deallocation removes the pool's machines from the DB, including the
+    ones still being created, so their creation must delete them once done.
+    Deallocates its pool, so it needs a dedicated one rather than the shared one.
+    """
+
+    _CREATE_SRC_MINION_POOL = False
+
+    def _patch_imp_provider_method(self, method_name, new):
+        patcher = mock.patch.object(self._harness.imp_provider_class, method_name, new)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_minion_created_for_force_deallocated_pool_deleted(self):
+        provider_class = self._harness.imp_provider_class
+        original_create = provider_class.create_minion
+        original_delete = provider_class.delete_minion
+        creating, release_creation = threading.Event(), threading.Event()
+        self.addCleanup(release_creation.set)
+        created, deleted = [], []
+
+        def _create_minion(provider, *args):
+            creating.set()
+            self.assertTrue(release_creation.wait(timeout=600))
+            res = original_create(provider, *args)
+            created.append(res["minion_provider_properties"])
+
+            return res
+
+        def _delete_minion(provider, ctxt, connection_info, minion_properties):
+            original_delete(provider, ctxt, connection_info, minion_properties)
+            deleted.append(minion_properties)
+
+        # the pool's minion fails its healthcheck, so it gets created anew for the
+        # transfer:
+        self._patch_imp_provider_method(
+            "healthcheck_minion",
+            mock.Mock(side_effect=Exception("Injected healthcheck failure")),
+        )
+        self._patch_imp_provider_method("create_minion", _create_minion)
+        self._patch_imp_provider_method("delete_minion", _delete_minion)
+        execution = self._client.transfer_executions.create(
+            self._transfer.id, shutdown_instances=False
+        )
+        self.assertTrue(creating.wait(timeout=300))
+
+        # the pool's machines get removed while the minion is still being created:
+        self._client.minion_pools.deallocate_minion_pool(self._dst_pool_id, force=True)
+        pool = self._wait_for_pool(self._dst_pool_id, base.MINION_DEALLOCATED_TERMINAL)
+        self.assertEqual(constants.MINION_POOL_STATUS_DEALLOCATED, pool.status)
+
+        release_creation.set()
+        execution = self.wait_for_execution(
+            execution.id,
+            # NOTE: on minion allocation errors, the conductor briefly marks
+            # executions as CANCELED before setting their final status:
+            desired_statuses=[
+                status
+                for status in constants.FINALIZED_EXECUTION_STATUSES
+                if status != constants.EXECUTION_STATUS_CANCELED
+            ],
+        )
+        self.assertEqual(
+            constants.EXECUTION_STATUS_ERROR_ALLOCATING_MINIONS, execution.status
+        )
+        self.assertEqual(1, len(created))
+        self.assertIn(
+            created[0],
+            deleted,
+            "The minion created for the deallocated pool was left behind",
         )

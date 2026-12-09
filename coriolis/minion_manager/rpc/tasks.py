@@ -965,6 +965,57 @@ class AllocateMinionMachineTask(BaseMinionManangerTask):
             )
             raise
 
+        try:
+            self._record_created_minion_machine(context, res)
+        except Exception:
+            # NOTE: e.g. the pool got force-deallocated meanwhile, removing the
+            # machine's DB entry. The reversion only gets the failure, without
+            # the properties of the machine just created, so it must be deleted
+            # here:
+            LOG.warning(
+                "[Task '%s'] Failed to record the newly created minion machine "
+                "'%s' of pool '%s'. Deleting it. Error was: %s",
+                self._task_name,
+                self._minion_machine_id,
+                self._minion_pool_id,
+                utils.get_exception_details(),
+            )
+            self._delete_created_minion_machine(
+                context, origin, destination, task_info, res
+            )
+            raise
+
+        return task_info
+
+    def _delete_created_minion_machine(
+        self, context, origin, destination, task_info, result
+    ):
+        cleanup_info = copy.deepcopy(task_info)
+        cleanup_info['minion_provider_properties'] = result[
+            'minion_provider_properties'
+        ]
+        try:
+            self._execute_task(
+                context,
+                self._task_id,
+                self._cleanup_task_runner_type,
+                origin,
+                destination,
+                cleanup_info,
+            )
+        except Exception:
+            LOG.error(
+                "[Task '%s'] Failed to delete the minion machine '%s' of pool "
+                "'%s', which must be deleted manually. Its provider properties "
+                "are: %s. Error was: %s",
+                self._task_name,
+                self._minion_machine_id,
+                self._minion_pool_id,
+                result['minion_provider_properties'],
+                utils.get_exception_details(),
+            )
+
+    def _record_created_minion_machine(self, context, res):
         self._add_minion_pool_event(
             context,
             "Successfully allocated minion machine with internal pool "
@@ -987,8 +1038,6 @@ class AllocateMinionMachineTask(BaseMinionManangerTask):
         self._update_minion_machine(
             context, self._minion_pool_id, self._minion_machine_id, updated_values
         )
-
-        return task_info
 
     def revert(self, context, origin, destination, task_info, **kwargs):
 
