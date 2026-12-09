@@ -226,6 +226,88 @@ class WorkerServerEndpointTestCase(test_base.CoriolisBaseTestCase):
         mock_wait_process.return_value = "Test string"
         self.assertRaises(exception.TaskProcessException, call_exec_task_process)
 
+    @mock.patch.object(server.WorkerServerEndpoint, "_clean_up_after_given_up_task")
+    @mock.patch.object(server.WorkerServerEndpoint, "_wait_for_process")
+    @mock.patch.object(server.WorkerServerEndpoint, "cancel_task")
+    @mock.patch.object(
+        server.WorkerServerEndpoint, "_start_process_with_custom_library_paths"
+    )
+    @mock.patch.object(
+        server.WorkerServerEndpoint, "_get_extra_library_paths_for_providers"
+    )
+    @mock.patch.object(server.WorkerServerEndpoint, "_rpc_conductor_client")
+    @mock.patch.object(utils, "start_thread")
+    @mock.patch.object(multiprocessing, "get_context")
+    @ddt.data(
+        # the process was interrupted:
+        (None, False),
+        ("error", False),
+        # it completed regardless:
+        ({"source_resources": "new"}, True),
+    )
+    @ddt.unpack
+    def test_exec_task_process_refused_by_conductor(
+        self,
+        process_result,
+        deletes_worker,
+        mock_get_context,
+        _mock_start_thread,
+        mock_client,
+        _mock_library_paths,
+        _mock_start_process,
+        mock_cancel_task,
+        mock_wait_for_process,
+        mock_delete_worker,
+    ):
+        process = mock_get_context.return_value.Process.return_value
+        mock_client.set_task_process.side_effect = exception.InvalidTaskState("refused")
+        mock_wait_for_process.return_value = process_result
+        args = (
+            mock.sentinel.context,
+            mock.sentinel.task_id,
+            constants.TASK_TYPE_DEPLOY_TRANSFER_SOURCE_RESOURCES,
+            mock.sentinel.origin,
+            mock.sentinel.destination,
+            mock.sentinel.instance,
+        )
+
+        self.assertRaises(
+            exception.InvalidTaskState,
+            self.server._exec_task_process,
+            *args,
+            {"source_environment": "env"},
+        )
+
+        mock_cancel_task.assert_called_once_with(
+            mock.sentinel.context, mock.sentinel.task_id, process.pid, False
+        )
+        process.join.assert_called_once_with()
+        if deletes_worker:
+            mock_delete_worker.assert_called_once_with(
+                *args, {"source_environment": "env", "source_resources": "new"}
+            )
+        else:
+            mock_delete_worker.assert_not_called()
+
+    @mock.patch.object(server.WorkerServerEndpoint, "cancel_task")
+    @mock.patch.object(
+        server.WorkerServerEndpoint, "_get_extra_library_paths_for_providers"
+    )
+    @mock.patch.object(server.WorkerServerEndpoint, "_rpc_conductor_client")
+    @mock.patch.object(multiprocessing, "get_context")
+    def test_exec_task_process_refused_before_start(
+        self, _mock_get_context, mock_client, _mock_library_paths, mock_cancel_task
+    ):
+        mock_client.set_task_host.side_effect = exception.InvalidTaskState("refused")
+
+        self.assertRaises(
+            exception.InvalidTaskState,
+            self.server._exec_task_process,
+            *[mock.sentinel.arg] * 7,
+        )
+
+        mock_cancel_task.assert_not_called()
+
     @mock.patch.object(psutil, "Process")
     def test_cancel_task(self, mock_process):
         self.server.cancel_task(
@@ -424,6 +506,7 @@ class WorkerServerEndpointTestCase(test_base.CoriolisBaseTestCase):
     @mock.patch.object(utils, "sanitize_task_info")
     def test_exec_task(self, _, mock_client, mock_exec):
         mock_exec.return_value = mock.sentinel.task_result
+        mock_client.task_completed.return_value = False
 
         def call_exec_task(report_to_conductor=True):
             return self.server.exec_task(
@@ -527,6 +610,92 @@ class WorkerServerEndpointTestCase(test_base.CoriolisBaseTestCase):
         self.assertRaises(
             Exception,  # noqa: H202
             lambda: call_exec_task(False),
+        )
+
+    @mock.patch.object(server.WorkerServerEndpoint, "_exec_task_process")
+    @mock.patch.object(server.WorkerServerEndpoint, "_rpc_conductor_client")
+    @mock.patch.object(utils, "sanitize_task_info")
+    @ddt.data(None, Exception("Deletion failure"))
+    def test_exec_task_deletes_untracked_worker(
+        self, deletion_error, _, mock_client, mock_exec
+    ):
+        mock_client.task_completed.return_value = True
+        mock_exec.side_effect = [{"source_resources": "new"}, deletion_error]
+        args = (mock.sentinel.origin, mock.sentinel.destination, mock.sentinel.instance)
+
+        self.server.exec_task(
+            mock.sentinel.context,
+            mock.sentinel.task_id,
+            constants.TASK_TYPE_DEPLOY_TRANSFER_SOURCE_RESOURCES,
+            *args,
+            {"source_resources": "old", "source_environment": "env"},
+        )
+
+        mock_exec.assert_called_with(
+            mock.sentinel.context,
+            None,
+            constants.TASK_TYPE_DELETE_TRANSFER_SOURCE_RESOURCES,
+            *args,
+            {"source_resources": "new", "source_environment": "env"},
+            report_to_conductor=False,
+        )
+        mock_client.set_task_error.assert_not_called()
+
+    @mock.patch.object(server.WorkerServerEndpoint, "_exec_task_process")
+    @mock.patch.object(server.WorkerServerEndpoint, "_rpc_conductor_client")
+    @mock.patch.object(utils, "sanitize_task_info")
+    def test_exec_task_detaches_disks_of_given_up_attachment(
+        self, _, mock_client, mock_exec
+    ):
+        mock_client.task_completed.return_value = True
+        mock_exec.side_effect = [{"volumes_info": "attached"}, {}]
+        args = (mock.sentinel.origin, mock.sentinel.destination, mock.sentinel.instance)
+
+        self.server.exec_task(
+            mock.sentinel.context,
+            mock.sentinel.task_id,
+            constants.TASK_TYPE_ATTACH_VOLUMES_TO_DESTINATION_MINION,
+            *args,
+            {"volumes_info": "detached", "destination_minion_machine_id": "m1"},
+        )
+
+        mock_exec.assert_called_with(
+            mock.sentinel.context,
+            None,
+            constants.TASK_TYPE_DETACH_VOLUMES_FROM_DESTINATION_MINION,
+            *args,
+            {"volumes_info": "attached", "destination_minion_machine_id": "m1"},
+            report_to_conductor=False,
+        )
+        mock_client.set_task_error.assert_not_called()
+
+    @mock.patch.object(server.WorkerServerEndpoint, "_exec_task_process")
+    @mock.patch.object(server.WorkerServerEndpoint, "_rpc_conductor_client")
+    @mock.patch.object(utils, "sanitize_task_info")
+    def test_exec_task_untracked_without_worker(self, _, mock_client, mock_exec):
+        mock_client.task_completed.return_value = True
+        mock_exec.return_value = {"volumes_info": []}
+
+        self.server.exec_task(
+            mock.sentinel.context,
+            mock.sentinel.task_id,
+            constants.TASK_TYPE_DEPLOY_TRANSFER_DISKS,
+            mock.sentinel.origin,
+            mock.sentinel.destination,
+            mock.sentinel.instance,
+            {},
+        )
+
+        mock_exec.assert_called_once()
+        mock_client.set_task_error.assert_not_called()
+
+    def test_get_event_handler_without_task(self):
+        self.assertIsNone(
+            server._get_event_handler_for_task_type(
+                constants.TASK_TYPE_DELETE_TRANSFER_SOURCE_RESOURCES,
+                mock.sentinel.context,
+                None,
+            )
         )
 
     @mock.patch.object(schemas, "validate_value")

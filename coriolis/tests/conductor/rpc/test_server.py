@@ -4197,6 +4197,118 @@ class ConductorServerEndpointTestCase(test_base.CoriolisBaseTestCase):
         mock_update_transfer_action_info.assert_not_called()
         self.assertEqual(2, mock_get_action.call_count)
 
+    @mock.patch.object(db_api, "get_task")
+    @mock.patch.object(lockutils, "lock")
+    @ddt.data(
+        (constants.TASK_STATUS_FORCE_CANCELED, True),
+        (constants.TASK_STATUS_CANCELED, True),
+        (constants.TASK_STATUS_UNSCHEDULED, True),
+        (constants.TASK_STATUS_COMPLETED, False),
+        (constants.TASK_STATUS_CANCELED_AFTER_COMPLETION, False),
+    )
+    @ddt.unpack
+    def test_task_completed_finalized_task(
+        self, status, needs_cleanup, _mock_lock, mock_get_task
+    ):
+        mock_get_task.return_value = mock.Mock(status=status)
+
+        result = self.server.task_completed(
+            mock.sentinel.context, mock.sentinel.task_id, mock.sentinel.task_result
+        )
+
+        self.assertEqual(needs_cleanup, result)
+
+    @mock.patch.object(server.ConductorServerEndpoint, "_advance_execution_state")
+    @mock.patch.object(server.ConductorServerEndpoint, "_handle_post_task_actions")
+    @mock.patch.object(db_api, "update_transfer_action_info_for_instance")
+    @mock.patch.object(db_api, "get_action")
+    @mock.patch.object(db_api, "get_tasks_execution")
+    @mock.patch.object(db_api, "set_task_status")
+    @mock.patch.object(db_api, "get_task")
+    @mock.patch.object(lockutils, "lock")
+    @ddt.data(
+        (
+            constants.TASK_TYPE_DEPLOY_TRANSFER_SOURCE_RESOURCES,
+            constants.TASK_TYPE_DELETE_TRANSFER_SOURCE_RESOURCES,
+            "instance",
+            constants.TASK_STATUS_UNSCHEDULED,
+            True,
+        ),
+        (
+            constants.TASK_TYPE_DEPLOY_TRANSFER_SOURCE_RESOURCES,
+            constants.TASK_TYPE_DELETE_TRANSFER_SOURCE_RESOURCES,
+            "instance",
+            constants.TASK_STATUS_SCHEDULED,
+            False,
+        ),
+        (
+            constants.TASK_TYPE_DEPLOY_TRANSFER_SOURCE_RESOURCES,
+            constants.TASK_TYPE_DELETE_TRANSFER_SOURCE_RESOURCES,
+            "other_instance",
+            constants.TASK_STATUS_UNSCHEDULED,
+            False,
+        ),
+        (
+            constants.TASK_TYPE_ATTACH_VOLUMES_TO_DESTINATION_MINION,
+            constants.TASK_TYPE_DETACH_VOLUMES_FROM_DESTINATION_MINION,
+            "instance",
+            constants.TASK_STATUS_UNSCHEDULED,
+            True,
+        ),
+        (
+            constants.TASK_TYPE_ATTACH_VOLUMES_TO_OSMORPHING_MINION,
+            constants.TASK_TYPE_DETACH_VOLUMES_FROM_OSMORPHING_MINION,
+            "instance",
+            constants.TASK_STATUS_SCHEDULED,
+            False,
+        ),
+    )
+    @ddt.unpack
+    def test_task_completed_failed_to_cancel_given_up_task(
+        self,
+        task_type,
+        cleanup_task_type,
+        cleanup_instance,
+        cleanup_status,
+        needs_cleanup,
+        _mock_lock,
+        mock_get_task,
+        mock_set_task_status,
+        mock_get_tasks_execution,
+        mock_get_action,
+        mock_update_info,
+        _mock_post_task_actions,
+        _mock_advance,
+    ):
+        mock_get_task.return_value = mock.Mock(
+            status=constants.TASK_STATUS_FAILED_TO_CANCEL,
+            task_type=task_type,
+            instance="instance",
+        )
+        mock_get_tasks_execution.return_value = mock.Mock(
+            type=constants.EXECUTION_TYPE_TRANSFER_EXECUTION,
+            tasks=[
+                mock.Mock(
+                    task_type=cleanup_task_type,
+                    instance=cleanup_instance,
+                    status=cleanup_status,
+                )
+            ],
+        )
+
+        result = self.server.task_completed(
+            mock.sentinel.context, mock.sentinel.task_id, {"source_resources": {}}
+        )
+
+        self.assertEqual(needs_cleanup, result)
+        self.assertEqual(0 if needs_cleanup else 1, mock_update_info.call_count)
+        mock_set_task_status.assert_called_once_with(
+            mock.sentinel.context,
+            mock.sentinel.task_id,
+            constants.TASK_STATUS_CANCELED_AFTER_COMPLETION,
+            exception_details=mock.ANY,
+        )
+
     @mock.patch.object(db_api, 'set_task_status')
     def test_cancel_execution_for_osmorphing_debugging(self, mock_set_task_status):
         subtask = mock.Mock()
