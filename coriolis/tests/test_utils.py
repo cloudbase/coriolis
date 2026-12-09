@@ -2,6 +2,7 @@
 # All Rights Reserved.
 
 import datetime
+import errno
 import hashlib
 import json
 import logging
@@ -392,6 +393,15 @@ class UtilsTestCase(test_base.CoriolisBaseTestCase):
         self.mock_sftp.stat.assert_called_once_with("/nonexistent/path")
 
         self.assertEqual(result, False)
+
+    def test_test_ssh_path_permission_denied(self):
+        self.mock_sftp.stat.side_effect = IOError(errno.EACCES, "Permission denied")
+        self.mock_ssh.open_sftp.return_value = self.mock_sftp
+
+        result = utils.test_ssh_path(self.mock_ssh, "/boot/grub2/grub.cfg")
+
+        self.mock_sftp.stat.assert_called_once_with("/boot/grub2/grub.cfg")
+        self.assertTrue(result)
 
     def test_test_ssh_path_raises(self):
         self.mock_sftp.stat.side_effect = IOError(1, "Some other error")
