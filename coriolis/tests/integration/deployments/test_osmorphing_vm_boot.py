@@ -41,7 +41,8 @@ _DISTRO_DETECT_NAMES = {
 
 # Pairwise coverage per distro: each distro gets a BIOS row and a UEFI row,
 # and between them one plain and one LUKS row. Ubuntu additionally keeps the
-# existing LUKS+UEFI image covered.
+# existing LUKS+UEFI image covered. Rocky 9 is represented by its LUKS row,
+# which is the image the CI matrix builds for it.
 _SCENARIOS = [
     osmorphing_scenarios.OsmorphingScenario("ubuntu", "24.04", "bios", "luks"),
     osmorphing_scenarios.OsmorphingScenario("ubuntu", "24.04", "uefi", "luks"),
@@ -50,6 +51,7 @@ _SCENARIOS = [
     osmorphing_scenarios.OsmorphingScenario("debian", "12", "uefi", "plain"),
     osmorphing_scenarios.OsmorphingScenario("centos", "9", "bios", "luks"),
     osmorphing_scenarios.OsmorphingScenario("centos", "9", "uefi", "plain"),
+    osmorphing_scenarios.OsmorphingScenario("rocky", "9", "bios", "luks"),
 ]
 
 
