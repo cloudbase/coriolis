@@ -132,8 +132,14 @@ class _BaseReportMinionAllocationFailureForActionTask(
     reports a minion allocation failure to the conductor for the afferent
     transfer action."""
 
-    def __init__(self, action_id, **kwargs):
+    def __init__(self, action_id, minion_machine_ids=None, **kwargs):
+        """
+        :param minion_machine_ids: IDs of the machines of the allocation, which
+            get released if it fails. All the machines of the action get
+            released by default.
+        """
         self._action_id = action_id
+        self._minion_machine_ids = minion_machine_ids
         self._task_name = self._get_task_name(action_id)
         super(_BaseReportMinionAllocationFailureForActionTask, self).__init__(
             name=self._task_name, **kwargs
@@ -165,7 +171,7 @@ class _BaseReportMinionAllocationFailureForActionTask(
             flow_failures_str,
         )
         self._minion_manager_client.deallocate_minion_machines_for_action(
-            context, self._action_id
+            context, self._action_id, minion_machine_ids=self._minion_machine_ids
         )
         self._report_machine_allocation_failure(
             context, self._action_id, flow_failures_str
@@ -189,6 +195,16 @@ class ReportMinionAllocationFailureForMigrationTask(
 class ReportMinionAllocationFailureForReplicaTask(
     _BaseReportMinionAllocationFailureForActionTask
 ):
+    def __init__(self, action_id, execution_id=None, **kwargs):
+        """
+        :param execution_id: ID of the transfer execution which the machines
+            were being allocated for, if any.
+        """
+        self._execution_id = execution_id
+        super(ReportMinionAllocationFailureForReplicaTask, self).__init__(
+            action_id, **kwargs
+        )
+
     def _get_task_name(self, action_id):
         return MINION_POOL_REPORT_REPLICA_ALLOCATION_FAILURE_TASK_NAME_FORMAT % (
             action_id
@@ -196,7 +212,7 @@ class ReportMinionAllocationFailureForReplicaTask(
 
     def _report_machine_allocation_failure(self, context, action_id, failure_str):
         self._conductor_client.report_transfer_minions_allocation_error(
-            context, action_id, failure_str
+            context, action_id, failure_str, execution_id=self._execution_id
         )
 
 
@@ -448,6 +464,18 @@ class ConfirmMinionAllocationForMigrationTask(
 
 
 class ConfirmMinionAllocationForReplicaTask(_BaseConfirmMinionAllocationForActionTask):
+    def __init__(
+        self, action_id, allocated_machine_id_mappings, execution_id=None, **kwargs
+    ):
+        """
+        :param execution_id: ID of the transfer execution which the machines
+            were allocated for, if any.
+        """
+        self._execution_id = execution_id
+        super(ConfirmMinionAllocationForReplicaTask, self).__init__(
+            action_id, allocated_machine_id_mappings, **kwargs
+        )
+
     def _get_action_label(self):
         return "replica"
 
@@ -460,7 +488,7 @@ class ConfirmMinionAllocationForReplicaTask(_BaseConfirmMinionAllocationForActio
         self, context, action_id, machine_allocations
     ):
         self._conductor_client.confirm_transfer_minions_allocation(
-            context, action_id, machine_allocations
+            context, action_id, machine_allocations, execution_id=self._execution_id
         )
 
 

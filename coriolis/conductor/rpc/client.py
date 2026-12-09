@@ -391,7 +391,9 @@ class ConductorClient(rpc.BaseRPCClient):
         self._call(ctxt, 'set_task_process', task_id=task_id, process_id=process_id)
 
     def task_completed(self, ctxt, task_id, task_result):
-        self._call(ctxt, 'task_completed', task_id=task_id, task_result=task_result)
+        return self._call(
+            ctxt, 'task_completed', task_id=task_id, task_result=task_result
+        )
 
     def confirm_task_cancellation(self, ctxt, task_id, cancellation_details):
         self._call(
@@ -591,23 +593,25 @@ class ConductorClient(rpc.BaseRPCClient):
         return self._call(ctxt, 'delete_service', service_id=service_id)
 
     def confirm_transfer_minions_allocation(
-        self, ctxt, transfer_id, minion_machine_allocations
+        self, ctxt, transfer_id, minion_machine_allocations, execution_id=None
     ):
         self._call(
             ctxt,
             'confirm_transfer_minions_allocation',
             transfer_id=transfer_id,
             minion_machine_allocations=minion_machine_allocations,
+            execution_id=execution_id,
         )
 
     def report_transfer_minions_allocation_error(
-        self, ctxt, transfer_id, minion_allocation_error_details
+        self, ctxt, transfer_id, minion_allocation_error_details, execution_id=None
     ):
         self._call(
             ctxt,
             'report_transfer_minions_allocation_error',
             transfer_id=transfer_id,
             minion_allocation_error_details=minion_allocation_error_details,
+            execution_id=execution_id,
         )
 
     def confirm_deployment_minions_allocation(

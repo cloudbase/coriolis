@@ -1435,6 +1435,7 @@ class ConductorServerEndpointTestCase(test_base.CoriolisBaseTestCase):
             mock_minion_manager_client.allocate_minion_machines_for_transfer.assert_called_once_with(
                 mock.sentinel.context,
                 mock_transfer,
+                execution_id=mock_tasks_execution.return_value.id,
             )
             mock_set_tasks_execution_status.assert_called_once_with(
                 mock.sentinel.context,
@@ -2738,12 +2739,14 @@ class ConductorServerEndpointTestCase(test_base.CoriolisBaseTestCase):
         mock_get_transfer.return_value.last_execution_status = (
             constants.EXECUTION_STATUS_AWAITING_MINION_ALLOCATIONS
         )
+        mock_get_last_transfer_execution.return_value.id = mock.sentinel.execution_id
 
         testutils.get_wrapped_function(self.server.confirm_transfer_minions_allocation)(
             self.server,
             mock.sentinel.context,
             mock.sentinel.transfer_id,
             mock.sentinel.minion_machine_allocations,
+            execution_id=mock.sentinel.execution_id,
         )
 
         mock_get_transfer.assert_called_once_with(
@@ -2806,6 +2809,72 @@ class ConductorServerEndpointTestCase(test_base.CoriolisBaseTestCase):
         mock_get_transfer_tasks_execution.assert_not_called()
         mock_begin_tasks.assert_not_called()
 
+    @mock.patch.object(server.ConductorServerEndpoint, '_begin_tasks')
+    @mock.patch.object(
+        server.ConductorServerEndpoint, '_update_task_info_for_minion_allocations'
+    )
+    @mock.patch.object(server.ConductorServerEndpoint, '_get_last_transfer_execution')
+    @mock.patch.object(server.ConductorServerEndpoint, '_get_transfer')
+    def test_confirm_transfer_minions_allocation_of_previous_execution(
+        self,
+        mock_get_transfer,
+        mock_get_last_transfer_execution,
+        mock_update_task_info_for_minion_allocations,
+        mock_begin_tasks,
+    ):
+        # NOTE: the previous execution got cancelled while awaiting its minions,
+        # whose allocation went on while the transfer got executed again:
+        mock_get_transfer.return_value.last_execution_status = (
+            constants.EXECUTION_STATUS_AWAITING_MINION_ALLOCATIONS
+        )
+        mock_get_last_transfer_execution.return_value.id = mock.sentinel.execution_id
+
+        self.assertRaises(
+            exception.InvalidTransferState,
+            testutils.get_wrapped_function(
+                self.server.confirm_transfer_minions_allocation
+            ),
+            self.server,
+            mock.sentinel.context,
+            mock.sentinel.transfer_id,
+            mock.sentinel.minion_machine_allocations,
+            execution_id=mock.sentinel.previous_execution_id,
+        )
+
+        mock_update_task_info_for_minion_allocations.assert_not_called()
+        mock_begin_tasks.assert_not_called()
+
+    @mock.patch.object(server.ConductorServerEndpoint, '_set_tasks_execution_status')
+    @mock.patch.object(server.ConductorServerEndpoint, '_cancel_tasks_execution')
+    @mock.patch.object(server.ConductorServerEndpoint, '_get_last_transfer_execution')
+    @mock.patch.object(server.ConductorServerEndpoint, '_get_transfer')
+    def test_report_transfer_minions_allocation_error_of_previous_execution(
+        self,
+        mock_get_transfer,
+        mock_get_last_transfer_execution,
+        mock_cancel_tasks_execution,
+        mock_set_tasks_execution_status,
+    ):
+        mock_get_transfer.return_value.last_execution_status = (
+            constants.EXECUTION_STATUS_AWAITING_MINION_ALLOCATIONS
+        )
+        mock_get_last_transfer_execution.return_value.id = mock.sentinel.execution_id
+
+        self.assertRaises(
+            exception.InvalidTransferState,
+            testutils.get_wrapped_function(
+                self.server.report_transfer_minions_allocation_error
+            ),
+            self.server,
+            mock.sentinel.context,
+            mock.sentinel.transfer_id,
+            mock.sentinel.minion_allocation_error_details,
+            execution_id=mock.sentinel.previous_execution_id,
+        )
+
+        mock_cancel_tasks_execution.assert_not_called()
+        mock_set_tasks_execution_status.assert_not_called()
+
     @mock.patch.object(server.ConductorServerEndpoint, '_set_tasks_execution_status')
     @mock.patch.object(server.ConductorServerEndpoint, '_cancel_tasks_execution')
     @mock.patch.object(server.ConductorServerEndpoint, '_get_last_transfer_execution')
@@ -2820,6 +2889,7 @@ class ConductorServerEndpointTestCase(test_base.CoriolisBaseTestCase):
         mock_get_transfer.return_value.last_execution_status = (
             constants.EXECUTION_STATUS_AWAITING_MINION_ALLOCATIONS
         )
+        mock_get_last_transfer_execution.return_value.id = mock.sentinel.execution_id
 
         testutils.get_wrapped_function(
             self.server.report_transfer_minions_allocation_error
@@ -2828,6 +2898,7 @@ class ConductorServerEndpointTestCase(test_base.CoriolisBaseTestCase):
             mock.sentinel.context,
             mock.sentinel.transfer_id,
             mock.sentinel.minion_allocation_error_details,
+            execution_id=mock.sentinel.execution_id,
         )
 
         mock_get_transfer.assert_called_once_with(
@@ -4196,6 +4267,118 @@ class ConductorServerEndpointTestCase(test_base.CoriolisBaseTestCase):
         self.server.task_completed(mock.sentinel.context, mock.sentinel.task_id, None)
         mock_update_transfer_action_info.assert_not_called()
         self.assertEqual(2, mock_get_action.call_count)
+
+    @mock.patch.object(db_api, "get_task")
+    @mock.patch.object(lockutils, "lock")
+    @ddt.data(
+        (constants.TASK_STATUS_FORCE_CANCELED, True),
+        (constants.TASK_STATUS_CANCELED, True),
+        (constants.TASK_STATUS_UNSCHEDULED, True),
+        (constants.TASK_STATUS_COMPLETED, False),
+        (constants.TASK_STATUS_CANCELED_AFTER_COMPLETION, False),
+    )
+    @ddt.unpack
+    def test_task_completed_finalized_task(
+        self, status, needs_cleanup, _mock_lock, mock_get_task
+    ):
+        mock_get_task.return_value = mock.Mock(status=status)
+
+        result = self.server.task_completed(
+            mock.sentinel.context, mock.sentinel.task_id, mock.sentinel.task_result
+        )
+
+        self.assertEqual(needs_cleanup, result)
+
+    @mock.patch.object(server.ConductorServerEndpoint, "_advance_execution_state")
+    @mock.patch.object(server.ConductorServerEndpoint, "_handle_post_task_actions")
+    @mock.patch.object(db_api, "update_transfer_action_info_for_instance")
+    @mock.patch.object(db_api, "get_action")
+    @mock.patch.object(db_api, "get_tasks_execution")
+    @mock.patch.object(db_api, "set_task_status")
+    @mock.patch.object(db_api, "get_task")
+    @mock.patch.object(lockutils, "lock")
+    @ddt.data(
+        (
+            constants.TASK_TYPE_DEPLOY_TRANSFER_SOURCE_RESOURCES,
+            constants.TASK_TYPE_DELETE_TRANSFER_SOURCE_RESOURCES,
+            "instance",
+            constants.TASK_STATUS_UNSCHEDULED,
+            True,
+        ),
+        (
+            constants.TASK_TYPE_DEPLOY_TRANSFER_SOURCE_RESOURCES,
+            constants.TASK_TYPE_DELETE_TRANSFER_SOURCE_RESOURCES,
+            "instance",
+            constants.TASK_STATUS_SCHEDULED,
+            False,
+        ),
+        (
+            constants.TASK_TYPE_DEPLOY_TRANSFER_SOURCE_RESOURCES,
+            constants.TASK_TYPE_DELETE_TRANSFER_SOURCE_RESOURCES,
+            "other_instance",
+            constants.TASK_STATUS_UNSCHEDULED,
+            False,
+        ),
+        (
+            constants.TASK_TYPE_ATTACH_VOLUMES_TO_DESTINATION_MINION,
+            constants.TASK_TYPE_DETACH_VOLUMES_FROM_DESTINATION_MINION,
+            "instance",
+            constants.TASK_STATUS_UNSCHEDULED,
+            True,
+        ),
+        (
+            constants.TASK_TYPE_ATTACH_VOLUMES_TO_OSMORPHING_MINION,
+            constants.TASK_TYPE_DETACH_VOLUMES_FROM_OSMORPHING_MINION,
+            "instance",
+            constants.TASK_STATUS_SCHEDULED,
+            False,
+        ),
+    )
+    @ddt.unpack
+    def test_task_completed_failed_to_cancel_given_up_task(
+        self,
+        task_type,
+        cleanup_task_type,
+        cleanup_instance,
+        cleanup_status,
+        needs_cleanup,
+        _mock_lock,
+        mock_get_task,
+        mock_set_task_status,
+        mock_get_tasks_execution,
+        mock_get_action,
+        mock_update_info,
+        _mock_post_task_actions,
+        _mock_advance,
+    ):
+        mock_get_task.return_value = mock.Mock(
+            status=constants.TASK_STATUS_FAILED_TO_CANCEL,
+            task_type=task_type,
+            instance="instance",
+        )
+        mock_get_tasks_execution.return_value = mock.Mock(
+            type=constants.EXECUTION_TYPE_TRANSFER_EXECUTION,
+            tasks=[
+                mock.Mock(
+                    task_type=cleanup_task_type,
+                    instance=cleanup_instance,
+                    status=cleanup_status,
+                )
+            ],
+        )
+
+        result = self.server.task_completed(
+            mock.sentinel.context, mock.sentinel.task_id, {"source_resources": {}}
+        )
+
+        self.assertEqual(needs_cleanup, result)
+        self.assertEqual(0 if needs_cleanup else 1, mock_update_info.call_count)
+        mock_set_task_status.assert_called_once_with(
+            mock.sentinel.context,
+            mock.sentinel.task_id,
+            constants.TASK_STATUS_CANCELED_AFTER_COMPLETION,
+            exception_details=mock.ANY,
+        )
 
     @mock.patch.object(db_api, 'set_task_status')
     def test_cancel_execution_for_osmorphing_debugging(self, mock_set_task_status):
