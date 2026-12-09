@@ -143,7 +143,14 @@ class LinuxLUKSMixin:
             LOG.debug("Device '%s' is not a LUKS container; skipping.", dev_path)
             return None
 
-        mapper_name = "coriolis_%s" % os.path.basename(dev_path)
+        if self._luks_opened:
+            mapper_name = "coriolis_%s" % os.path.basename(dev_path)
+        else:
+            # The first LUKS device is the root filesystem. Use the name
+            # from the image's crypttab: Debian's cryptsetup-initramfs hook
+            # checks the mounted root's mapper name against the crypttab
+            # target, and skips the root entry (and its keyfile) otherwise.
+            mapper_name = "luks-root"
         key_path = "/tmp/%s.key" % mapper_name
         with self._auth_luks(passphrase, key_path):
             self._exec_cmd(
