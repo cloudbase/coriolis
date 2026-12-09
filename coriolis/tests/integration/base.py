@@ -26,7 +26,7 @@ from oslo_config import cfg
 from oslo_db.sqlalchemy import models
 from oslo_log import log as logging
 
-from coriolis import constants, context, exception
+from coriolis import constants, context, exception, utils
 from coriolis.db import api as db_api
 from coriolis.providers import backup_writers
 from coriolis.providers import factory as providers_factory
@@ -236,11 +236,62 @@ class CoriolisIntegrationTestBase(test_base.CoriolisBaseTestCase):
             LOG.info("[Cleanup]: Pool '%s' not found. Skip delete.")
             return
 
+        # NOTE: checked before the forced deallocation, which cleans them up:
+        leaks = cls._get_pool_leaks(pool_id)
+
         if pool.status not in MINION_DEALLOCATED_TERMINAL:
             cls._client.minion_pools.deallocate_minion_pool(pool_id, force=True)
             cls._wait_for_pool(pool_id, MINION_DEALLOCATED_TERMINAL)
 
         cls._client.minion_pools.delete(pool_id)
+
+        if leaks:
+            raise AssertionError(
+                "Minion pool %s was left with: %s" % (pool_id, "; ".join(leaks))
+            )
+
+    @classmethod
+    def _get_pool_leaks(cls, pool_id):
+        """Return what the transfers left behind on the machines of the pool.
+
+        These are the disks still attached to its minions, as listed by the test
+        provider of the pool's platform. Only the Linux minions which are powered
+        on can be checked.
+        """
+        pool = db_api.get_minion_pool(
+            cls._get_db_context(), pool_id, include_machines=True
+        )
+
+        provider = cls._harness.exp_provider
+        if pool.platform == constants.PROVIDER_PLATFORM_DESTINATION:
+            provider = cls._harness.imp_provider
+
+        leaks = []
+        for machine in pool.minion_machines:
+            if (
+                pool.os_type != constants.OS_TYPE_LINUX
+                or machine.power_status
+                != constants.MINION_MACHINE_POWER_STATUS_POWERED_ON
+                or not machine.connection_info
+            ):
+                continue
+
+            try:
+                disks = provider.get_minion_disks(machine.connection_info)
+                if disks:
+                    leaks.append("machine %s attached to %s" % (machine.id, disks))
+            except Exception:
+                # NOTE: e.g. the minion died, as some tests make them do:
+                LOG.warning(
+                    "Could not list the disks of minion machine %s of pool %s. "
+                    "Error was: %s",
+                    machine.id,
+                    pool_id,
+                    utils.get_exception_details(),
+                )
+                continue
+
+        return leaks
 
     @classmethod
     def _wait_for_pool(cls, pool_id, terminal_statuses, timeout=600):

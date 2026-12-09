@@ -11,6 +11,7 @@ import uuid
 import paramiko
 
 from coriolis import utils as coriolis_utils
+from coriolis.tests.integration import provider_test_base
 from coriolis.tests.integration import utils as test_utils
 
 # The path under which cloud providers' udev rules usually link the disks of VMs
@@ -121,6 +122,13 @@ class TestProviderMixin:
         self, ctxt, connection_info, environment_options, pool_shared_resources
     ):
         pass
+
+    def get_minion_disks(self, minion_connection_info):
+        # NOTE: the /dev of the minion containers only holds the disks attached to
+        # them, which are loop devices, possibly released since:
+        return provider_test_base.get_linux_minion_disks(
+            minion_connection_info, disk_types=("disk", "loop"), include_empty=True
+        )
 
     def delete_minion(self, ctxt, connection_info, minion_properties):
         container_id = (minion_properties or {}).get("container_id")
