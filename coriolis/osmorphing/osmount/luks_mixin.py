@@ -551,6 +551,51 @@ class LinuxLUKSMixin:
 
         return args
 
+    def _rename_mappers_for_initramfs(self, os_root_dir):
+        """Temporarily use the crypttab target names for the open mappers.
+
+        Debian's cryptsetup-initramfs hook checks that the target mapper's
+        underlying device matches the crypttab source. OS-morphing opens the
+        LUKS device as ``coriolis_<dev>``, while crypttab (and the final
+        boot) uses the image's name (e.g. ``luks-root``), so the hook rejects
+        the root entry and the keyfile is not embedded in the initramfs.
+        Rename the mappers for the duration of the rebuild.
+        """
+        crypttab_path = os.path.join(os_root_dir, "etc/crypttab")
+        if not utils.test_ssh_path(self._ssh, crypttab_path):
+            return []
+
+        content = utils.read_ssh_file(self._ssh, crypttab_path).decode("utf-8")
+        uuid_to_target = {}
+        for line in content.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            parts = stripped.split(None, 3)
+            if len(parts) < 2:
+                continue
+            match = re.match(r"UUID=([0-9a-f-]+)", parts[1], re.IGNORECASE)
+            if match:
+                uuid_to_target[match.group(1).lower()] = parts[0]
+
+        renames = []
+        for mapper, dev_path in self._luks_opened:
+            try:
+                luks_uuid = self._get_luks_uuid(dev_path)
+            except Exception:
+                continue
+            target = uuid_to_target.get((luks_uuid or "").lower())
+            if not target or target == mapper:
+                continue
+            self._exec_cmd("sudo dmsetup rename %s %s" % (mapper, target))
+            renames.append((target, mapper))
+            LOG.info(
+                "Renamed LUKS mapper '%s' to '%s' for the initramfs rebuild",
+                mapper,
+                target,
+            )
+        return renames
+
     def _rebuild_initramfs(self, os_root_dir):
         """Rebuild the initramfs inside the mounted OS chroot.
 
@@ -558,7 +603,14 @@ class LinuxLUKSMixin:
         """
         tool = self._detect_initramfs_tool(os_root_dir)
         if tool == "update-initramfs":
-            self._exec_cmd("sudo chroot %s update-initramfs -u -k all" % os_root_dir)
+            renames = self._rename_mappers_for_initramfs(os_root_dir)
+            try:
+                self._exec_cmd(
+                    "sudo chroot %s update-initramfs -u -k all" % os_root_dir
+                )
+            finally:
+                for target, mapper in renames:
+                    self._exec_cmd("sudo dmsetup rename %s %s" % (target, mapper))
         elif tool == "dracut":
             self._rebuild_initramfs_dracut(os_root_dir)
         else:
