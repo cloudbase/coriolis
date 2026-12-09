@@ -5,6 +5,7 @@
 import base64
 import binascii
 import copy
+import errno
 import functools
 import hashlib
 import io
@@ -364,8 +365,13 @@ def test_ssh_path(ssh, remote_path):
         sftp.stat(remote_path)
         return True
     except IOError as ex:
-        if ex.args[0] == 2:
+        if ex.args[0] == errno.ENOENT:
             return False
+        if ex.args[0] == errno.EACCES:
+            # The path exists but the SSH user is not allowed to stat it
+            # (e.g. a root-only /boot directory). Callers that need its
+            # contents use sudo, so report the path as present.
+            return True
         raise
 
 
