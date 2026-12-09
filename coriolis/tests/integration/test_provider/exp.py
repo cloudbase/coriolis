@@ -203,6 +203,11 @@ class TestExportProvider(
 
         return instance_name, {
             "instance_block_devices": {instance_name: [loop_dev]},
+            "firmware_type": (
+                constants.FIRMWARE_TYPE_EFI
+                if scenario.firmware == "uefi"
+                else constants.FIRMWARE_TYPE_BIOS
+            ),
         }
 
     def _inject_scenario_ssh_key(self, scenario, loop_dev, luks_key):
@@ -301,6 +306,13 @@ class TestExportProvider(
             "properties": {
                 "instance_block_devices": {"type": "object"},
                 "use_tunnel": {"type": "boolean"},
+                "firmware_type": {
+                    "type": "string",
+                    "enum": [
+                        constants.FIRMWARE_TYPE_BIOS,
+                        constants.FIRMWARE_TYPE_EFI,
+                    ],
+                },
             },
         }
 
@@ -419,6 +431,9 @@ class TestExportProvider(
             "dynamic_memory_enabled": False,
             "os_type": "linux",
             "nested_virtualization": False,
+            "firmware_type": source_environment.get(
+                "firmware_type", constants.FIRMWARE_TYPE_BIOS
+            ),
             "devices": {
                 "disks": [
                     {
