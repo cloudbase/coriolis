@@ -458,6 +458,10 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
     # source_environment.
     _EXTRA_SOURCE_ENVIRONMENT: dict = {}
 
+    # Tests that build their own transfer (e.g. per-scenario OS morphing
+    # tests) can disable the transfer creation done in setUp().
+    _CREATE_TRANSFER_IN_SETUP = True
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -477,6 +481,20 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
 
     def setUp(self):
         super().setUp()
+
+        # Mock a few commands that are going to be ran through ssh; they won't
+        # pass anyway.
+        bkup = "coriolis.providers.backup_writers.HTTPBackupWriterBootstrapper"
+        for prop in [
+            "coriolis.providers.backup_writers._disable_lvm2_lvmetad",
+            f"{bkup}._add_firewalld_port",
+        ]:
+            mocker = mock.patch(prop)
+            mocker.start()
+            self.addCleanup(mocker.stop)
+
+        if not self._CREATE_TRANSFER_IN_SETUP:
+            return
 
         self._instance_name, extra_source_env = self._exp_provider.get_test_instance(
             size_mb=self._SRC_DEVICE_SIZE_MB,
@@ -499,17 +517,6 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
         # Must be registered after the transfer, so it runs (LIFO) before the
         # transfer delete, while the volumes_info is still in the DB.
         self.addCleanup(self._cleanup_provider_dst_devices, self._transfer.id)
-
-        # mock a few commands that are going to be ran through ssh; they won't
-        # pass anyway.
-        bkup = "coriolis.providers.backup_writers.HTTPBackupWriterBootstrapper"
-        for prop in [
-            "coriolis.providers.backup_writers._disable_lvm2_lvmetad",
-            f"{bkup}._add_firewalld_port",
-        ]:
-            mocker = mock.patch(prop)
-            mocker.start()
-            self.addCleanup(mocker.stop)
 
     @property
     def _src_device(self):
@@ -617,10 +624,20 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
 
         self._assertMinionPoolsHealthy()
 
-    def _execute_transfer_and_deployment(self, deployment_kwargs=None):
-        deployment_kwargs = dict(deployment_kwargs or {})
+    def _execute_transfer_and_deployment(
+        self, deployment_kwargs=None, transfer=None, timeout=1800
+    ):
+        """Execute a transfer, then deploy it with OS morphing enabled.
 
-        self._execute_and_wait(self._transfer.id)
+        OS morphing is substantially slower than a plain transfer: the
+        worker has to unlock encrypted disks, install packages and rebuild
+        the initramfs. The default 600s transfer timeout is too short for
+        the slower distros, so allow 30 minutes for both phases.
+        """
+        deployment_kwargs = dict(deployment_kwargs or {})
+        transfer = transfer or self._transfer
+
+        self._execute_and_wait(transfer.id, timeout=timeout)
 
         # Reuse the transfer's destination pool for the OS Morphing phase too, unless
         # the test class opts out. Callers that need a specific OS Morphing pool can
@@ -635,12 +652,14 @@ class ReplicaIntegrationTestBase(CoriolisIntegrationTestBase):
             }
 
         deployment = self._client.deployments.create_from_transfer(
-            self._transfer.id,
+            transfer.id,
             skip_os_morphing=False,
             **deployment_kwargs,
         )
         self.addCleanup(self._cleanup_deployment, deployment.id, deployment.instances)
-        self.assertDeploymentCompleted(deployment.id)
+        self.assertDeploymentCompleted(deployment.id, timeout=timeout)
+
+        return deployment
 
     def _cleanup_execution(self, transfer_id, execution_id):
         """Cancel a running execution if needed, then delete it.

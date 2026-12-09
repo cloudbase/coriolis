@@ -60,6 +60,54 @@ docker build -t coriolis-data-minion:test \
 Tests in classes that extend `ReplicaIntegrationTestBase` are skipped
 automatically when this image is not found locally.
 
+### OS morphing scenarios - external destination providers
+
+`deployments/test_osmorphing_vm_boot.py` asks the configured source provider
+for a fixture listed under `source.scenarios` in `providers.yaml`, runs a
+normal transfer and deployment, and asks the destination provider for guest
+access. Source fixtures are permanent test VMs; they are not deleted after a
+transfer.
+
+The destination side must be an **external provider** that creates a real VM.
+The relevant provider hooks are:
+
+- source: `BaseTestExportProvider.get_test_instance(scenario=...)` and
+  `get_scenario_config()`
+- destination: `BaseTestImportProvider.can_exec_test_vm()` and
+  `exec_test_vm(..., guest_ssh=...)`
+
+Guest login details come from the scenario fixture's `guest_ssh` mapping
+(`username`, plus `password` or `pkey_path`, and optional `port`). The default
+destination `exec_test_vm` implementation uses the provider's
+`get_deployed_instance_address()` and these credentials.
+
+The in-tree destination test provider only manages loop devices, so the whole
+test class is skipped when it is configured. The in-tree source test provider
+supports disposable source disks and is skipped for scenarios without an
+`image_path` fixture.
+
+A scenario fixture may look like:
+
+```yaml
+source:
+  scenarios:
+    ubuntu-24.04-luks-bios:
+      instance_name: existing-test-vm
+      source_environment: {}
+      destination_environment:
+        ENCRYPTED_DISKS_PASS: existing-luks-passphrase
+      guest_ssh:
+        username: ubuntu
+        password: existing-guest-password
+```
+
+LUKS keyslots are prepared with the source fixture or image; the test does not
+add or remove key material. Package add/remove expectations are derived from
+the providers' `get_os_morphing_tools()` results rather than a separate test
+hook.
+
+Rows whose scenario fixture is missing are skipped.
+
 ### Python dependencies
 
 All runtime and test dependencies are declared in `requirements.txt` and
@@ -104,7 +152,8 @@ destination provider, install the provider package(s) via
 `CORIOLIS_SOURCE_PROVIDER_PACKAGE` / `CORIOLIS_DESTINATION_PROVIDER_PACKAGE`
 and supply provider configuration via `CORIOLIS_PROVIDERS_YAML`. The `source`
 and `destination` sections in that file are independent; either can be left
-pointing at the built-in test provider.
+pointing at the built-in test provider, except for the OS morphing scenario
+tests, which require an external destination provider.
 
 ### What the harness does with `providers.yaml`
 
@@ -184,6 +233,7 @@ sudo -E LD_LIBRARY_PATH=/path/to/native/libs \
 | `transfers/test_schedules.py` | Schedule CRUD and triggered execution. |
 | `deployments/test_deployment.py` | Create deployment from replica, CRUD, `clone_disks=False`, cancel. |
 | `deployments/test_osmorphing.py` | Deployment with `skip_os_morphing=False`; writes an Ubuntu 24.04 image to the source device and asserts a package is installed by the OS morphing step. |
+| `deployments/test_osmorphing_vm_boot.py` | Matrix of OS morphing scenarios (distro x BIOS/UEFI x plain/LUKS) against an external destination provider: OS-morphs each source instance and asserts the deployed VM's OS/package state. Skips with the in-tree destination provider. |
 | `test_failure_recovery.py` | Injects an exception into `deploy_replica_target_resources`; asserts the execution reaches `ERROR`. |
 
 ## Base classes
@@ -209,6 +259,8 @@ sudo -E LD_LIBRARY_PATH=/path/to/native/libs \
 integration/
 ├── base.py                     # base test classes
 ├── harness.py                  # _IntegrationHarness singleton
+├── osmorphing_scenarios.py     # distro/firmware/encryption scenario descriptor
+├── ssh_utils.py                # guest SSH command helper
 ├── utils.py                    # loop device helpers, device I/O, OS image utilities
 ├── test_smoke.py
 ├── test_endpoints.py
@@ -221,7 +273,8 @@ integration/
 │   └── test_schedules.py
 ├── deployments/
 │   ├── test_deployment.py
-│   └── test_osmorphing.py
+│   ├── test_osmorphing.py
+│   └── test_osmorphing_vm_boot.py
 ├── management/
 │   ├── test_diagnostics.py
 │   ├── test_providers.py
