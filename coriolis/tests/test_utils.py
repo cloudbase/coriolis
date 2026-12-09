@@ -1487,7 +1487,7 @@ class UtilsTestCase(test_base.CoriolisBaseTestCase):
                     self.mock_ssh, 'sudo systemctl enable svc_name', get_pty=False
                 ),
                 mock.call(
-                    self.mock_ssh, 'sudo systemctl start svc_name', get_pty=False
+                    self.mock_ssh, 'sudo systemctl restart svc_name', get_pty=False
                 ),
             ]
         )

@@ -985,7 +985,11 @@ def _write_systemd(ssh, cmdline, svcname, run_as=None, start=True):
     if test_ssh_path(ssh, serviceFilePath):
         exec_ssh_cmd(ssh, "sudo systemctl enable %s" % svcname, get_pty=False)
         if start:
-            exec_ssh_cmd(ssh, "sudo systemctl start %s" % svcname, get_pty=False)
+            # The service may be left over from a previous transfer. A plain
+            # "start" is a no-op on an already-running service, which leaves
+            # a stuck replicator/writer process in place. Restart it so every
+            # setup gets a fresh process with the current arguments.
+            exec_ssh_cmd(ssh, "sudo systemctl restart %s" % svcname, get_pty=False)
         return
 
     def _reload_and_start(start=True):
