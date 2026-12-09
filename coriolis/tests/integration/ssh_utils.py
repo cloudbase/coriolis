@@ -24,7 +24,8 @@ ExecResult = collections.namedtuple("ExecResult", ["returncode", "stdout", "stde
 def get_guest_ssh_config(source_config: dict) -> dict:
     """Return the guest SSH login: the defaults, updated by ``guest_ssh``.
 
-    Recognized keys are ``username``, ``password``, ``pkey_path`` and ``port``.
+    Recognized keys are ``username``, ``password``, ``pkey_path``, ``port``
+    and ``port_timeout``.
     """
     return {**DEFAULT_GUEST_SSH, **source_config.get("guest_ssh", {})}
 
@@ -37,7 +38,11 @@ def exec_ssh_command(
     *guest_ssh* is a dict as returned by ``get_guest_ssh_config``.
     """
     port = guest_ssh.get("port", 22)
-    utils.wait_for_port_connectivity(ip, port)
+    # RHEL guests relabel their filesystem on first boot and may reboot,
+    # which can take well over the previous five-minute default on slower
+    # storage. Allow 30 minutes unless the fixture overrides it.
+    max_wait = guest_ssh.get("port_timeout", 1800)
+    utils.wait_for_port_connectivity(ip, port, max_wait=max_wait)
 
     ssh = paramiko.SSHClient()
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
