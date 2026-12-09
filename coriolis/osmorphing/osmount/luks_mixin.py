@@ -692,6 +692,11 @@ class LinuxLUKSMixin:
         (e.g.: ``/dev/mapper/coriolis_foo``). The initramfs opens LUKS device
         using the name from crypttab (e.g.: ``/dev/mapper/luks-root``). They
         must match, so replace the osmount names in every grub.cfg we find.
+
+        ``update-grub`` may also emit an empty ``root=PARTUUID=`` (or
+        ``root=UUID=``) because ``grub-probe`` cannot resolve the LUKS mapper
+        from inside the chroot. In that case, point the root entry at the
+        crypttab mapper name, which the initramfs creates.
         """
         if not self._luks_opened:
             return
@@ -724,9 +729,11 @@ class LinuxLUKSMixin:
             return
 
         # Map osmount mapper name -> crypttab mapper name for every opened
-        # LUKS device that appears in crypttab.
+        # LUKS device that appears in crypttab. The first opened LUKS device
+        # is the root filesystem.
         replacements = {}
-        for _, dev_path in self._luks_opened:
+        root_crypttab_name = None
+        for index, (_, dev_path) in enumerate(self._luks_opened):
             luks_uuid = self._get_luks_uuid(dev_path)
             if not luks_uuid:
                 continue
@@ -735,13 +742,16 @@ class LinuxLUKSMixin:
             if not crypttab_name:
                 continue
 
+            if index == 0:
+                root_crypttab_name = crypttab_name
+
             osmount_name = "coriolis_%s" % os.path.basename(dev_path)
             if osmount_name != crypttab_name:
                 replacements["/dev/mapper/%s" % osmount_name] = (
                     "/dev/mapper/%s" % crypttab_name
                 )
 
-        if not replacements:
+        if not replacements and not root_crypttab_name:
             return
 
         for rel_cfg in ["boot/grub/grub.cfg", "boot/grub2/grub.cfg"]:
@@ -758,6 +768,22 @@ class LinuxLUKSMixin:
                 content = content.replace(old, new)
                 modified = True
                 LOG.info("grub.cfg: replaced '%s' -> '%s'", old, new)
+
+            if root_crypttab_name:
+                root_mapper = "/dev/mapper/%s" % root_crypttab_name
+                content, count = re.subn(
+                    r"\broot=PARTUUID=\S*", "root=%s" % root_mapper, content
+                )
+                if count:
+                    modified = True
+                    LOG.info("grub.cfg: set root to '%s' from PARTUUID", root_mapper)
+
+                content, count = re.subn(
+                    r"\broot=UUID=(?=\s|$)", "root=%s" % root_mapper, content
+                )
+                if count:
+                    modified = True
+                    LOG.info("grub.cfg: set root to '%s' from UUID", root_mapper)
 
             if modified:
                 self._write_remote_file(cfg_path, content)
