@@ -314,6 +314,16 @@ class BaseRedHatMorphingTools(base.BaseLinuxOSMorphingTools):
             )
             return
 
+        modules_dir = "/usr/lib/grub/%s-efi" % target_arch
+        if not self._test_path_chroot(modules_dir):
+            package = {
+                "x86_64": "grub2-efi-x64-modules",
+                "aarch64": "grub2-efi-aa64-modules",
+            }.get(arch)
+            if package:
+                LOG.info("Installing %s to provide the GRUB EFI modules", package)
+                self._yum_install([package])
+
         self._exec_cmd_chroot(
             "grub2-install --removable --target=%s-efi "
             "--efi-directory=/boot/efi" % target_arch
