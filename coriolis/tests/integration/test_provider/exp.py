@@ -272,6 +272,7 @@ class TestExportProvider(
         osmorphing_utils.inject_ssh_key(root_dev, pubkey_path)
 
     def delete_test_instance(self, instance_name: str):
+        self._test_nics.pop(instance_name, None)
         scenario_state = self._scenario_instances.pop(instance_name, None)
         if scenario_state:
             osmorphing_utils.teardown_loopback(scenario_state["loop"])
