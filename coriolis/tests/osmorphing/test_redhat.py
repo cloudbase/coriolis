@@ -854,6 +854,27 @@ class BaseRedHatMorphingToolsTestCase(test_base.CoriolisBaseTestCase):
         mock__install_uefi_fallback_bootloader.assert_not_called()
 
     @mock.patch.object(redhat.BaseRedHatMorphingTools, '_yum_install')
+    @mock.patch.object(base.BaseLinuxOSMorphingTools, '_test_path_chroot')
+    @mock.patch.object(base.BaseLinuxOSMorphingTools, '_exec_cmd_chroot')
+    def test__install_uefi_fallback_bootloader_installs_modules(
+        self, mock_exec_cmd_chroot, mock_test_path_chroot, mock_yum_install
+    ):
+        def exec_cmd(cmd):
+            if cmd == "uname -m":
+                return "x86_64\n"
+            return ""
+
+        mock_exec_cmd_chroot.side_effect = exec_cmd
+        mock_test_path_chroot.return_value = False
+
+        self.morphing_tools._install_uefi_fallback_bootloader()
+
+        mock_yum_install.assert_called_once_with(["grub2-efi-x64-modules"])
+        mock_exec_cmd_chroot.assert_any_call(
+            "grub2-install --removable --target=x86_64-efi --efi-directory=/boot/efi"
+        )
+
+    @mock.patch.object(redhat.BaseRedHatMorphingTools, '_yum_install')
     @mock.patch.object(redhat.BaseRedHatMorphingTools, 'enable_repos')
     @mock.patch.object(redhat.BaseRedHatMorphingTools, '_get_repos_to_enable')
     def test_install_packages(
