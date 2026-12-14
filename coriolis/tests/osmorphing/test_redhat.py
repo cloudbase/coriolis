@@ -6,7 +6,7 @@ from unittest import mock
 
 import ddt
 
-from coriolis import exception
+from coriolis import constants, exception
 from coriolis.osmorphing import base, redhat
 from coriolis.tests import test_base
 
@@ -33,7 +33,7 @@ class BaseRedHatMorphingToolsTestCase(test_base.CoriolisBaseTestCase):
             mock.sentinel.hypervisor,
             self.event_manager,
             self.detected_os_info,
-            mock.sentinel.osmorphing_parameters,
+            {},
             mock.sentinel.operation_timeout,
         )
         self.morphing_tools._os_root_dir = '/root'
@@ -806,6 +806,52 @@ class BaseRedHatMorphingToolsTestCase(test_base.CoriolisBaseTestCase):
         mock__run_dracut.assert_called_once()
         mock__set_selinux_autorelabel.assert_called_once()
         mock_post_packages_install.assert_called_once_with(self.package_names)
+
+    @mock.patch.object(
+        redhat.BaseRedHatMorphingTools, '_install_uefi_fallback_bootloader'
+    )
+    @mock.patch.object(redhat.BaseRedHatMorphingTools, '_set_selinux_autorelabel')
+    @mock.patch.object(redhat.BaseRedHatMorphingTools, '_configure_cloud_init')
+    @mock.patch.object(redhat.BaseRedHatMorphingTools, '_run_dracut')
+    @mock.patch.object(base.BaseLinuxOSMorphingTools, 'post_packages_install')
+    def test_post_packages_install_uefi_fallback(
+        self,
+        mock_post_packages_install,
+        mock__run_dracut,
+        mock__configure_cloud_init,
+        mock__set_selinux_autorelabel,
+        mock__install_uefi_fallback_bootloader,
+    ):
+        self.morphing_tools._osmorphing_parameters = {
+            "firmware_type": constants.FIRMWARE_TYPE_EFI
+        }
+
+        self.morphing_tools.post_packages_install(self.package_names)
+
+        mock__install_uefi_fallback_bootloader.assert_called_once()
+
+    @mock.patch.object(
+        redhat.BaseRedHatMorphingTools, '_install_uefi_fallback_bootloader'
+    )
+    @mock.patch.object(redhat.BaseRedHatMorphingTools, '_set_selinux_autorelabel')
+    @mock.patch.object(redhat.BaseRedHatMorphingTools, '_configure_cloud_init')
+    @mock.patch.object(redhat.BaseRedHatMorphingTools, '_run_dracut')
+    @mock.patch.object(base.BaseLinuxOSMorphingTools, 'post_packages_install')
+    def test_post_packages_install_bios_no_uefi_fallback(
+        self,
+        mock_post_packages_install,
+        mock__run_dracut,
+        mock__configure_cloud_init,
+        mock__set_selinux_autorelabel,
+        mock__install_uefi_fallback_bootloader,
+    ):
+        self.morphing_tools._osmorphing_parameters = {
+            "firmware_type": constants.FIRMWARE_TYPE_BIOS
+        }
+
+        self.morphing_tools.post_packages_install(self.package_names)
+
+        mock__install_uefi_fallback_bootloader.assert_not_called()
 
     @mock.patch.object(redhat.BaseRedHatMorphingTools, '_yum_install')
     @mock.patch.object(redhat.BaseRedHatMorphingTools, 'enable_repos')
