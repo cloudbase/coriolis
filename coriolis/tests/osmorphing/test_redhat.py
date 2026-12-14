@@ -871,7 +871,8 @@ class BaseRedHatMorphingToolsTestCase(test_base.CoriolisBaseTestCase):
 
         mock_yum_install.assert_called_once_with(["grub2-efi-x64-modules"])
         mock_exec_cmd_chroot.assert_any_call(
-            "grub2-install --removable --target=x86_64-efi --efi-directory=/boot/efi"
+            "grub2-install --removable --force --target=x86_64-efi "
+            "--efi-directory=/boot/efi"
         )
 
     @mock.patch.object(redhat.BaseRedHatMorphingTools, '_yum_install')

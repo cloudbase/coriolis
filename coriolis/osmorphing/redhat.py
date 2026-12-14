@@ -325,7 +325,7 @@ class BaseRedHatMorphingTools(base.BaseLinuxOSMorphingTools):
                 self._yum_install([package])
 
         self._exec_cmd_chroot(
-            "grub2-install --removable --target=%s-efi "
+            "grub2-install --removable --force --target=%s-efi "
             "--efi-directory=/boot/efi" % target_arch
         )
 
