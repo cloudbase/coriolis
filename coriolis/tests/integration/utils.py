@@ -343,13 +343,32 @@ def _get_container_pid(container_id):
     return int(result.stdout.decode().strip())
 
 
-def hotplug_device_to_container(container_id, device_path):
+def hotplug_device_to_container(container_id, device_path, link_path=None):
     """Create a device node for *device_path* in *container_id*'s namespace.
+
+    If *link_path* is given, it is also created as a symlink to the device node,
+    similarly to the udev links under /dev/disk/by-id/ for the disks of a VM.
 
     Noop if the device node already exists in the container (e.g.: it was already
     hotplugged by a previous call, such as an earlier incremental replication pass).
     """
     pid = _get_container_pid(container_id)
+    if link_path:
+        _run(
+            [
+                "nsenter",
+                "--target",
+                str(pid),
+                "--mount",
+                "--",
+                "sh",
+                "-c",
+                'mkdir -p "$(dirname "$2")" && ln -sfn "$1" "$2"',
+                "sh",
+                device_path,
+                link_path,
+            ]
+        )
 
     exists = _run(
         ["nsenter", "--target", str(pid), "--mount", "--", "test", "-e", device_path],
@@ -378,9 +397,17 @@ def hotplug_device_to_container(container_id, device_path):
     )
 
 
-def unplug_device_from_container(container_id, device_path):
-    """Remove a device node from *container_id*'s mount namespace."""
+def unplug_device_from_container(container_id, device_path, link_path=None):
+    """Remove a device node from *container_id*'s mount namespace.
+
+    If *link_path* is given, the symlink created for it by
+    hotplug_device_to_container is removed as well.
+    """
     pid = _get_container_pid(container_id)
+    paths = [device_path]
+    if link_path:
+        paths.append(link_path)
+
     _run(
         [
             "nsenter",
@@ -390,7 +417,7 @@ def unplug_device_from_container(container_id, device_path):
             "--",
             "rm",
             "-f",
-            device_path,
+            *paths,
         ],
         check=False,
     )

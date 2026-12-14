@@ -13,6 +13,27 @@ import paramiko
 from coriolis import utils as coriolis_utils
 from coriolis.tests.integration import utils as test_utils
 
+# The path under which cloud providers' udev rules usually link the disks of VMs
+# by their serial numbers:
+_DISK_BY_ID_PATH_PREFIX = "/dev/disk/by-id/"
+
+
+def get_host_device(volume_info):
+    """Return the host device backing a destination volume.
+
+    Its "volume_dev" is the path under which it is attached to a minion, if any.
+    """
+    return volume_info.get("host_device") or volume_info.get("volume_dev")
+
+
+def _get_by_id_link_path(volume_info):
+    """Return the unique path a destination volume is attached under on minions."""
+    return "%scoriolis-%s" % (
+        _DISK_BY_ID_PATH_PREFIX,
+        volume_info.get("disk_serial")
+        or os.path.basename(get_host_device(volume_info)),
+    )
+
 
 class TestProviderMixin:
     """Shared provider methods between TestImportProvider and TestExportProvider."""
@@ -132,15 +153,22 @@ class TestProviderMixin:
                 # deploy_replica_disks, or left empty for a shared disk owned by another
                 # instance of a clustered transfer, in which case there is nothing to
                 # attach here.
-                device_path = vol["volume_dev"]
+                device_path = get_host_device(vol)
                 if not device_path:
                     continue
+
+                # Like a cloud provider would, reference the disk by a path which is
+                # unique and persistent, rather than by its device's path on the host.
+                link_path = _get_by_id_link_path(vol)
+                test_utils.hotplug_device_to_container(
+                    container_id, device_path, link_path=link_path
+                )
+                vol["volume_dev"] = link_path
             else:
                 # Source side: derive it from the disk_id.
                 device_path = "/dev/%s" % vol["disk_id"]
-
-            test_utils.hotplug_device_to_container(container_id, device_path)
-            vol["volume_dev"] = device_path
+                test_utils.hotplug_device_to_container(container_id, device_path)
+                vol["volume_dev"] = device_path
 
         return {
             "minion_properties": minion_properties,
@@ -164,7 +192,16 @@ class TestProviderMixin:
             if not dev_path:
                 continue
 
-            test_utils.unplug_device_from_container(container_id, dev_path)
+            if vol.get("host_device"):
+                # Destination side: like a cloud provider would, detach the disk
+                # by its identity, regardless of the path it was reported under.
+                test_utils.unplug_device_from_container(
+                    container_id,
+                    vol["host_device"],
+                    link_path=_get_by_id_link_path(vol),
+                )
+            else:
+                test_utils.unplug_device_from_container(container_id, dev_path)
 
         return {
             "minion_properties": minion_properties,
