@@ -152,13 +152,11 @@ class TestExportProvider(
             return config
 
         config = dict(config)
-        config.setdefault(
-            "guest_ssh",
-            {
-                "username": "root",
-                "pkey_path": self._connection_info["pkey_path"],
-            },
-        )
+        config["guest_ssh"] = {
+            "username": "root",
+            "pkey_path": self._connection_info["pkey_path"],
+            **(config.get("guest_ssh") or {}),
+        }
         return config
 
     def get_test_instance(self, size_mb: int = None, scenario=None):
