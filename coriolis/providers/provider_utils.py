@@ -1,5 +1,6 @@
 # Copyright 2018 Cloudbase Solutions Srl
 # All Rights Reserved.
+import json
 import time
 
 import paramiko
@@ -9,6 +10,8 @@ from oslo_log import log as logging
 from coriolis import constants, exception, utils, wsman
 
 LOG = logging.getLogger(__name__)
+
+ADDITIONAL_PROVIDER_PROPERTIES = 'additional_provider_properties'
 
 
 def get_storage_mapping_for_disk(
@@ -125,9 +128,137 @@ def get_storage_mapping_for_disk(
     return mapped_backend
 
 
+def _get_mapping_additional_properties(mapping: dict, mapping_desc: str) -> dict:
+    """Returns a copy of the 'additional_provider_properties' of a mapping.
+
+    Missing (or null) properties are treated as an empty dict.
+    """
+    properties = mapping.get(ADDITIONAL_PROVIDER_PROPERTIES)
+    if properties is None:
+        return {}
+    if not isinstance(properties, dict):
+        raise exception.InvalidInput(
+            f"'{ADDITIONAL_PROVIDER_PROPERTIES}' of {mapping_desc} must be an "
+            f"object, got: {properties!r}"
+        )
+    return dict(properties)
+
+
+def get_storage_mapping_properties_for_disk(
+    storage_mappings: dict, disk_info: dict
+) -> dict:
+    """Returns the merged additional provider properties for the given disk.
+
+    The properties of the matching backend mapping are merged per key with
+    those of the matching disk mapping, the disk ones taking precedence.
+    As in `get_storage_mapping_for_disk`, the last matching entry wins, and
+    an entry with an empty 'destination' contributes no properties.
+
+    Values are returned as given (including falsy values). Validating them
+    and falling back to the target environment, config and default values
+    is up to the provider.
+
+    NOTE: the target environment fallback is only kept for backwards
+    compatibility and is meant to be deprecated, so providers should keep
+    it as a single, separate step that can easily be removed.
+    """
+
+    if not storage_mappings:
+        return {}
+
+    backend_id = disk_info.get('storage_backend_identifier')
+
+    def _get_mapping_properties(
+        mappings: list, key: str, value: str, mapping_desc: str
+    ) -> dict:
+        # NOTE: `get_storage_mapping_for_disk` builds a dict out of the
+        # mappings, so the last duplicate entry wins. If that entry has a
+        # falsy 'destination', it does not win the destination resolution
+        # either (which falls through to the backend or default mapping), so
+        # none of the properties of the duplicate entries must be applied.
+        winning_mapping = None
+        for mapping in mappings:
+            if mapping[key] == value:
+                winning_mapping = mapping
+        if not winning_mapping or not winning_mapping.get('destination'):
+            return {}
+        return _get_mapping_additional_properties(winning_mapping, mapping_desc)
+
+    backend_properties: dict = {}
+    if backend_id is not None:
+        backend_properties = _get_mapping_properties(
+            storage_mappings.get('backend_mappings', []),
+            'source',
+            backend_id,
+            f"the backend mapping for '{backend_id}'",
+        )
+
+    # NOTE: disk IDs may be ints in the export info, but are always strings
+    # in the 'storage_mappings'.
+    disk_id = str(disk_info['id'])
+    disk_properties = _get_mapping_properties(
+        storage_mappings.get('disk_mappings', []),
+        'disk_id',
+        disk_id,
+        f"the disk mapping for '{disk_id}'",
+    )
+
+    return {**backend_properties, **disk_properties}
+
+
+def get_network_mapping(mapping: str | dict | None) -> tuple[str | None, dict]:
+    """Normalizes a single `network_map` value.
+
+    Returns a tuple of `(destination, additional_provider_properties)`.
+    Supported formats for the mapping value are:
+        - "<destination>" (legacy string mapping)
+        - {"destination": "<destination>",
+           "additional_provider_properties": {...}}
+        - {"id": "<destination>", ...} (pre-existing object format, whose
+          other keys, e.g. 'security_groups', are left to the provider)
+
+    A `None` mapping (i.e. an unmapped network) returns `(None, {})`, so
+    that callers can keep their own error handling for unmapped networks.
+    The returned properties dict is a copy.
+    """
+    if mapping is None:
+        return None, {}
+    if isinstance(mapping, str):
+        return mapping, {}
+    if not isinstance(mapping, dict):
+        raise exception.InvalidInput(
+            f"Invalid network mapping (expected a string or an object): {mapping!r}"
+        )
+
+    destination = mapping.get('destination', mapping.get('id'))
+    if not isinstance(destination, str) or not destination:
+        raise exception.InvalidInput(
+            f"Network mapping is missing a valid 'destination': {mapping!r}"
+        )
+    return destination, _get_mapping_additional_properties(
+        mapping, f"the network mapping for '{destination}'"
+    )
+
+
+def _normalize_storage_mapping(mapping: dict) -> str:
+    """Returns a hashable, key-order independent form of a storage mapping.
+
+    Missing properties and an empty properties dict are considered equal.
+    """
+    normalized = dict(mapping)
+    if not normalized.get(ADDITIONAL_PROVIDER_PROPERTIES):
+        normalized.pop(ADDITIONAL_PROVIDER_PROPERTIES, None)
+    return json.dumps(normalized, sort_keys=True)
+
+
 def check_changed_storage_mappings(
     volumes_info, old_storage_mappings, new_storage_mappings
 ):
+    """Raises if any existing storage mapping was modified or removed.
+
+    Adding new mappings is allowed. Changes to the 'additional_provider_properties'
+    of an existing mapping count as modifications.
+    """
     if not volumes_info:
         return
 
@@ -136,18 +267,18 @@ def check_changed_storage_mappings(
     new_backend_mappings = new_storage_mappings.get('backend_mappings', [])
     new_disk_mappings = new_storage_mappings.get('disk_mappings', [])
 
-    old_backend_mappings_set = set(
-        [tuple(mapping.values()) for mapping in old_backend_mappings]
-    )
-    old_disk_mappings_set = set(
-        [tuple(mapping.values()) for mapping in old_disk_mappings]
-    )
-    new_backend_mappings_set = set(
-        [tuple(mapping.values()) for mapping in new_backend_mappings]
-    )
-    new_disk_mappings_set = set(
-        [tuple(mapping.values()) for mapping in new_disk_mappings]
-    )
+    old_backend_mappings_set = {
+        _normalize_storage_mapping(mapping) for mapping in old_backend_mappings
+    }
+    old_disk_mappings_set = {
+        _normalize_storage_mapping(mapping) for mapping in old_disk_mappings
+    }
+    new_backend_mappings_set = {
+        _normalize_storage_mapping(mapping) for mapping in new_backend_mappings
+    }
+    new_disk_mappings_set = {
+        _normalize_storage_mapping(mapping) for mapping in new_disk_mappings
+    }
 
     if not old_backend_mappings_set.issubset(
         new_backend_mappings_set

@@ -8,6 +8,7 @@ from oslo_utils import strutils
 from webob import exc
 
 from coriolis import constants, exception, schemas
+from coriolis.providers import provider_utils
 
 LOG = logging.getLogger(__name__)
 
@@ -22,11 +23,25 @@ def get_bool_url_arg(req, arg_name, default=False):
 
 
 def validate_network_map(network_map):
-    """Validates the JSON schema for the network_map."""
+    """Validates the JSON schema for the network_map, as well as the common
+    structure of each of its values (the provider-specific properties of the
+    mappings are validated by the destination provider).
+    """
     try:
         schemas.validate_value(network_map, schemas.CORIOLIS_NETWORK_MAP_SCHEMA)
     except exception.SchemaValidationException as ex:
         raise exc.HTTPBadRequest(explanation="Invalid network_map: %s" % str(ex))
+
+    if not isinstance(network_map, dict):
+        return
+    for source_network, mapping in network_map.items():
+        try:
+            provider_utils.get_network_mapping(mapping)
+        except exception.InvalidInput as ex:
+            raise exc.HTTPBadRequest(
+                explanation="Invalid network_map value for source network "
+                "'%s': %s" % (source_network, str(ex))
+            )
 
 
 def validate_storage_mappings(storage_mappings):
