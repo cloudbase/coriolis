@@ -82,10 +82,14 @@ class TestImportProvider(
     # BaseTestImportProvider - test only
 
     def initialize(self, connection_info: dict):
-        self._initial_containers = test_utils.list_containers(_CONTAINER_PREFIXES)
+        self._initial_containers = test_utils.list_containers(
+            self._get_container_prefixes(_CONTAINER_PREFIXES)
+        )
 
     def teardown(self, connection_info: dict):
-        new_containers = test_utils.list_containers(_CONTAINER_PREFIXES)
+        new_containers = test_utils.list_containers(
+            self._get_container_prefixes(_CONTAINER_PREFIXES)
+        )
         leaked_containers = new_containers - self._initial_containers
 
         if not leaked_containers:
