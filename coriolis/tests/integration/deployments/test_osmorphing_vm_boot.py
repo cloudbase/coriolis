@@ -20,6 +20,7 @@ each knob value is exercised at least once (BIOS and UEFI, plain and LUKS).
 Adding a scenario is one row in ``_SCENARIOS``.
 """
 
+import time
 import unittest
 from unittest import mock
 
@@ -101,8 +102,10 @@ class OsMorphingVMBootTest(integration_base.ReplicaIntegrationTestBase):
 
         An unmorphed source image also satisfies the OS release and package
         checks, so LUKS scenarios need a migration-specific artifact.  The
-        firstboot cleanup removes the migration keyfile after a successful
-        boot, in which case its completion marker is checked instead.
+        firstboot cleanup removes the migration keyfile from crypttab before
+        rebuilding the initramfs and rebooting, so wait for either that
+        cleanup to finish (the completion marker) or the keyfile to still be
+        present (e.g. cleanup aborted because no TPM was available).
         """
         command = (
             "if sudo test -e /var/lib/coriolis/firstboot-complete; then "
@@ -111,13 +114,27 @@ class OsMorphingVMBootTest(integration_base.ReplicaIntegrationTestBase):
             "/etc/crypttab; then echo migration-keyfile; "
             "else echo missing; fi"
         )
-        result = self._exec(instance_name, guest_ssh, command)
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn(
-            result.stdout.strip(),
-            ("firstboot-complete", "migration-keyfile"),
-            "Guest has no LUKS migration keyfile and no firstboot completion "
-            "marker; the deployed disk does not appear to be OS-morphed",
+        deadline = time.monotonic() + 420
+        state = None
+        while time.monotonic() < deadline:
+            try:
+                result = self._exec(instance_name, guest_ssh, command)
+            except Exception as ex:
+                # The guest may be rebooting after the firstboot cleanup.
+                state = "SSH error: %s" % ex
+                time.sleep(5)
+                continue
+
+            self.assertEqual(0, result.returncode, result.stderr)
+            state = result.stdout.strip()
+            if state in ("firstboot-complete", "migration-keyfile"):
+                return
+            time.sleep(5)
+
+        self.fail(
+            "Guest LUKS migration state did not settle within 420s "
+            "(last state: %r); the deployed disk does not appear to be "
+            "OS-morphed or its firstboot cleanup did not complete" % state
         )
 
     def _detect_guest_pkg_manager(self, instance_name, guest_ssh):
