@@ -303,6 +303,13 @@ class BaseInstanceProvider(BaseProvider):
         in order using their `check_os` method in order, so any classes whose
         `check_os` class methods might both return a positive result should be
         placed in the correct order (from more specific to less specific).
+
+        Providers should return their regular distro morphing classes
+        regardless of whether the disks are encrypted. When an
+        encrypted-disk passphrase is present in ``osmorphing_info``, core
+        wraps compatible Linux classes with the LUKS package sets and
+        release constraints. Provider-specific TPM and guest-agent handling
+        remains the provider's responsibility.
         """
         raise exception.OSMorphingToolsNotFound(os_type=os_type)
 
