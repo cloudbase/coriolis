@@ -5,7 +5,7 @@
 Rocky Linux OS Morphing tools.
 """
 
-from coriolis.osmorphing import rocky
+from coriolis.osmorphing import luks, rocky
 
 
 class TestRockyLinuxOSMorphingTools(rocky.BaseRockyLinuxMorphingTools):
@@ -18,7 +18,9 @@ class TestRockyLinuxOSMorphingTools(rocky.BaseRockyLinuxMorphingTools):
     }
 
 
-class LUKSTestRockyLinuxOSMorphingTools(TestRockyLinuxOSMorphingTools):
+class LUKSTestRockyLinuxOSMorphingTools(
+    luks.RockyLinuxLUKSMorphingMixin, TestRockyLinuxOSMorphingTools
+):
     """Rocky Linux morphing tools for LUKS integration tests.
 
     Extends the base test tools with dracut, cryptsetup, and kernel-core.
@@ -36,15 +38,12 @@ class LUKSTestRockyLinuxOSMorphingTools(TestRockyLinuxOSMorphingTools):
     minutes. The repos are pinned to Rocky's CDN to keep the duration stable.
     """
 
-    _packages = {
-        None: [
-            ("jq", True),
-            ("dracut", False),
-            ("cryptsetup", False),
-            ("device-mapper", False),
-            ("kernel-core", False),
-        ],
-    }
+    _LUKS_PACKAGES = [
+        ("dracut", False),
+        ("cryptsetup", False),
+        ("device-mapper", False),
+        ("kernel-core", False),
+    ]
 
     def pre_packages_install(self, package_names):
         # Disable weak deps so kernel-core does not pull in linux-firmware.

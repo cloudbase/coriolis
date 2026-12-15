@@ -9,6 +9,7 @@ from oslo_utils import strutils
 
 from coriolis import constants, events, exception, schemas
 from coriolis.osmorphing import base as base_osmorphing
+from coriolis.osmorphing import luks
 from coriolis.osmorphing.osdetect import manager as osdetect_manager
 from coriolis.osmorphing.osmount import factory as osmount_factory
 
@@ -100,6 +101,22 @@ def get_osmorphing_tools_class_for_provider(
                 "a subclass of '%s': %s"
                 % (type(provider), osmorphing_base_class, toolscls)
             )
+
+    if os_type == constants.OS_TYPE_LINUX and osmorphing_info.get(
+        constants.ENCRYPTED_DISKS_PASS
+    ):
+        luks_tools_cls = []
+        for toolscls in available_tools_cls:
+            wrapped_toolscls = luks.get_luks_morphing_tools_class(toolscls)
+            if wrapped_toolscls is None:
+                LOG.debug(
+                    "Skipping OSMorphing tools class %s as it does not "
+                    "support LUKS-encrypted disks.",
+                    toolscls.__name__,
+                )
+                continue
+            luks_tools_cls.append(wrapped_toolscls)
+        available_tools_cls = luks_tools_cls
 
     detected_toolscls = None
     LOG.info(
