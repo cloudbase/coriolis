@@ -58,6 +58,21 @@ class TestProviderMixin:
         if not os.path.exists(pkey_path):
             raise ValueError("SSH private key not found: %s" % pkey_path)
 
+    def _get_run_container_prefix(self, name_prefix):
+        """Return a container name prefix unique to this provider instance.
+
+        Multiple test jobs may share a Docker daemon, so tag containers with
+        a per-instance id and only consider those in leak checks.
+        """
+        if not getattr(self, "_container_run_id", None):
+            self._container_run_id = uuid.uuid4().hex[:8]
+        return "%s-%s" % (name_prefix.rstrip("-"), self._container_run_id)
+
+    def _get_container_prefixes(self, name_prefixes):
+        return tuple(
+            self._get_run_container_prefix(prefix) + "-" for prefix in name_prefixes
+        )
+
     def _create_minion(
         self,
         name_prefix,
@@ -68,7 +83,10 @@ class TestProviderMixin:
     ):
         """Create a data-minion container and return its SSH connection info."""
         pkey_path = connection_info["pkey_path"]
-        container_name = "%s-%s" % (name_prefix, uuid.uuid4().hex[:8])
+        container_name = "%s-%s" % (
+            self._get_run_container_prefix(name_prefix),
+            uuid.uuid4().hex[:8],
+        )
 
         container_id = test_utils.run_container(
             test_utils.DATA_MINION_IMAGE,

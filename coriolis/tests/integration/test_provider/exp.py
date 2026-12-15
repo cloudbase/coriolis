@@ -110,7 +110,9 @@ class TestExportProvider(
     # BaseTestExportProvider - test only
 
     def initialize(self, connection_info: dict, source_config: dict):
-        self._initial_containers = test_utils.list_containers(_CONTAINER_PREFIXES)
+        self._initial_containers = test_utils.list_containers(
+            self._get_container_prefixes(_CONTAINER_PREFIXES)
+        )
         self._scenarios = source_config.get("scenarios") or {}
         self._connection_info = connection_info
 
@@ -118,7 +120,9 @@ class TestExportProvider(
         for instance_name in list(self._scenario_instances):
             self.delete_test_instance(instance_name)
 
-        new_containers = test_utils.list_containers(_CONTAINER_PREFIXES)
+        new_containers = test_utils.list_containers(
+            self._get_container_prefixes(_CONTAINER_PREFIXES)
+        )
         leaked_containers = new_containers - self._initial_containers
 
         if not leaked_containers:
