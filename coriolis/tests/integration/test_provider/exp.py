@@ -12,6 +12,8 @@ import csv
 import io
 import os
 import shutil
+import tempfile
+import time
 import unittest
 import uuid
 
@@ -40,11 +42,8 @@ LOG = logging.getLogger(__name__)
 # Real VMs always have at least one NIC; destination providers may reject an
 # instance with no NIC. "network_map" in the destination's environment options
 # must map "test-network" to an existing network on the destination.
-_TEST_NIC = {
-    "id": "fa:16:3e:12:34:56",
-    "network_name": "test-network",
-    "mac_address": "fa:16:3e:12:34:56",
-}
+_TEST_NIC_NETWORK_NAME = "test-network"
+_TEST_NIC_MAC_PREFIX = "fa:16:3e"
 
 # Name prefixes used by deploy_replica_source_resources.
 _CONTAINER_PREFIXES = ("coriolis-replicator-",)
@@ -83,14 +82,47 @@ class TestExportProvider(
     def __init__(self, event_handler):
         self._event_handler = event_handler
         self._test_devices = {}  # instance_name -> loop device path
+        self._scenario_instances = {}  # instance_name -> cleanup state
+        self._test_nics = {}  # instance_name -> test NIC info
+        self._scenarios = {}
+
+    def _get_test_nic(self, instance_name):
+        """Return a stable, unique NIC for the given test instance.
+
+        Reusing one hard-coded MAC across sequential test VMs makes DHCP
+        servers hand out a stale lease, which can leave the final VM
+        unreachable. Generate a fresh locally-administered MAC per instance.
+        """
+        nic = self._test_nics.get(instance_name)
+        if nic is None:
+            mac = "%s:%02x:%02x:%02x" % (
+                _TEST_NIC_MAC_PREFIX,
+                *uuid.uuid4().bytes[:3],
+            )
+            nic = {
+                "id": mac,
+                "network_name": _TEST_NIC_NETWORK_NAME,
+                "mac_address": mac,
+            }
+            self._test_nics[instance_name] = nic
+        return nic
 
     # BaseTestExportProvider - test only
 
     def initialize(self, connection_info: dict, source_config: dict):
-        self._initial_containers = test_utils.list_containers(_CONTAINER_PREFIXES)
+        self._initial_containers = test_utils.list_containers(
+            self._get_container_prefixes(_CONTAINER_PREFIXES)
+        )
+        self._scenarios = source_config.get("scenarios") or {}
+        self._connection_info = connection_info
 
     def teardown(self, connection_info: dict):
-        new_containers = test_utils.list_containers(_CONTAINER_PREFIXES)
+        for instance_name in list(self._scenario_instances):
+            self.delete_test_instance(instance_name)
+
+        new_containers = test_utils.list_containers(
+            self._get_container_prefixes(_CONTAINER_PREFIXES)
+        )
         leaked_containers = new_containers - self._initial_containers
 
         if not leaked_containers:
@@ -118,7 +150,26 @@ class TestExportProvider(
                 % (test_utils.DATA_MINION_IMAGE, test_utils.DATA_MINION_IMAGE)
             )
 
-    def get_test_instance(self, size_mb: int):
+    def get_scenario_config(self, scenario):
+        config = super().get_scenario_config(scenario)
+        if not config:
+            return config
+
+        config = dict(config)
+        config["guest_ssh"] = {
+            "username": "root",
+            "pkey_path": self._connection_info["pkey_path"],
+            **(config.get("guest_ssh") or {}),
+        }
+        return config
+
+    def get_test_instance(self, size_mb: int = None, scenario=None):
+        if scenario is not None:
+            return self._create_scenario_instance(scenario)
+
+        if size_mb is None:
+            raise RuntimeError("Either size_mb or scenario is required.")
+
         device = test_utils.create_loop_device(size_mb * 1024 * 1024)
         osmorphing_utils.write_busybox_rootfs_to_device(device)
 
@@ -129,7 +180,107 @@ class TestExportProvider(
             "instance_block_devices": {instance_name: [device]},
         }
 
+    def _create_scenario_instance(self, scenario):
+        scenario_config = self.get_scenario_config(scenario)
+        image_path = scenario_config.get("image_path")
+        if not image_path:
+            raise unittest.SkipTest(
+                "No image_path configured for scenario %r under "
+                "source.scenarios in providers.yaml." % scenario.name
+            )
+        if not os.path.exists(image_path):
+            raise unittest.SkipTest(
+                "Image for scenario %r does not exist: %s" % (scenario.name, image_path)
+            )
+
+        destination_environment = scenario_config.get("destination_environment") or {}
+        luks_key = scenario_config.get("luks_key") or destination_environment.get(
+            constants.ENCRYPTED_DISKS_PASS
+        )
+        if scenario.encryption == "luks" and not luks_key:
+            raise unittest.SkipTest(
+                "No luks_key configured for scenario %r" % scenario.name
+            )
+
+        disk_dir = tempfile.mkdtemp(
+            prefix="coriolis-osmorph-src-", dir=os.path.dirname(image_path)
+        )
+        disk_path = os.path.join(disk_dir, "disk.raw")
+        osmorphing_utils.qemu_img_convert(image_path, disk_path, image_format="raw")
+        loop_dev = osmorphing_utils.setup_loopback(disk_path)
+
+        try:
+            self._inject_scenario_ssh_key(scenario, loop_dev, luks_key)
+        except Exception:
+            osmorphing_utils.teardown_loopback(loop_dev)
+            shutil.rmtree(disk_dir, ignore_errors=True)
+            raise
+
+        instance_name = "osmorph-src-%s" % uuid.uuid4().hex[:8]
+        self._scenario_instances[instance_name] = {
+            "loop": loop_dev,
+            "disk_dir": disk_dir,
+        }
+
+        return instance_name, {
+            "instance_block_devices": {instance_name: [loop_dev]},
+            "firmware_type": (
+                constants.FIRMWARE_TYPE_EFI
+                if scenario.firmware == "uefi"
+                else constants.FIRMWARE_TYPE_BIOS
+            ),
+        }
+
+    def _inject_scenario_ssh_key(self, scenario, loop_dev, luks_key):
+        pubkey_path = self._connection_info["pkey_path"] + ".pub"
+        if not os.path.exists(pubkey_path):
+            raise RuntimeError("SSH public key not found at %s" % pubkey_path)
+
+        if scenario.encryption == "luks":
+            root_dev = loop_dev + ("p3" if scenario.firmware == "uefi" else "p2")
+            osmorphing_utils.wait_for_partition_devices(root_dev)
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".key", delete=False
+            ) as fh:
+                key_file = fh.name
+                fh.write(luks_key)
+            try:
+                with osmorphing_utils.luks_open(
+                    root_dev, key_file, disable_keyring=True
+                ) as mapper_path:
+                    osmorphing_utils.inject_ssh_key(mapper_path, pubkey_path)
+            finally:
+                os.unlink(key_file)
+            return
+
+        deadline = time.monotonic() + 10
+        partitions = []
+        root_dev = None
+        while time.monotonic() < deadline:
+            partitions = osmorphing_utils.list_partitions(loop_dev)
+            root_dev = osmorphing_utils.find_partition_with_top_level_dirs(
+                partitions, ["etc"]
+            )
+            if root_dev is not None:
+                break
+            time.sleep(0.2)
+
+        if not partitions:
+            raise RuntimeError("No partitions found on %s" % loop_dev)
+        if root_dev is None:
+            raise RuntimeError(
+                "Could not find an OS root partition among %s" % partitions
+            )
+        osmorphing_utils.inject_ssh_key(root_dev, pubkey_path)
+
     def delete_test_instance(self, instance_name: str):
+        self._test_nics.pop(instance_name, None)
+        scenario_state = self._scenario_instances.pop(instance_name, None)
+        if scenario_state:
+            osmorphing_utils.teardown_loopback(scenario_state["loop"])
+            shutil.rmtree(scenario_state["disk_dir"], ignore_errors=True)
+            return
+
         device = self._test_devices.pop(instance_name, None)
         if device:
             test_utils.remove_loop_device(device)
@@ -140,7 +291,7 @@ class TestExportProvider(
     def can_exec_test_vm(self):
         return True
 
-    def exec_test_vm(self, instance_name: str, command: str):
+    def exec_test_vm(self, instance_name: str, command: str, guest_ssh: dict = None):
         """Run *command* chrooted in the instance's busybox rootfs."""
         result = osmorphing_utils.chroot_exec(
             self._test_devices[instance_name], command
@@ -177,6 +328,13 @@ class TestExportProvider(
             "properties": {
                 "instance_block_devices": {"type": "object"},
                 "use_tunnel": {"type": "boolean"},
+                "firmware_type": {
+                    "type": "string",
+                    "enum": [
+                        constants.FIRMWARE_TYPE_BIOS,
+                        constants.FIRMWARE_TYPE_EFI,
+                    ],
+                },
             },
         }
 
@@ -244,7 +402,7 @@ class TestExportProvider(
             "nested_virtualization": False,
             "devices": {
                 "disks": [],
-                "nics": [_TEST_NIC],
+                "nics": [self._get_test_nic(name)],
                 "cdroms": [],
                 "serial_ports": [],
                 "floppies": [],
@@ -295,6 +453,9 @@ class TestExportProvider(
             "dynamic_memory_enabled": False,
             "os_type": "linux",
             "nested_virtualization": False,
+            "firmware_type": source_environment.get(
+                "firmware_type", constants.FIRMWARE_TYPE_BIOS
+            ),
             "devices": {
                 "disks": [
                     {
@@ -304,7 +465,7 @@ class TestExportProvider(
                     }
                     for path in block_device_paths
                 ],
-                "nics": [_TEST_NIC],
+                "nics": [self._get_test_nic(instance_name)],
                 "cdroms": [],
                 "serial_ports": [],
                 "floppies": [],
@@ -318,10 +479,15 @@ class TestExportProvider(
         block_devices = source_environment.get("instance_block_devices", {})
         block_device_paths = block_devices.get(export_info["instance_name"], [])
 
+        # Real minions have udev running, so partition device nodes exist for
+        # every registered partition. The Docker data-minion has no udev; pass
+        # the host partition nodes explicitly so the replicator sees the same
+        # block-device topology as it would on a real minion.
+        devices = block_device_paths + _get_partition_device_paths(block_device_paths)
         info = self._create_minion(
             "coriolis-replicator",
             connection_info,
-            devices=block_device_paths,
+            devices=devices,
         )
         container_id = info["container_id"]
         src_conn_info = info["ssh_connection_info"]
@@ -369,6 +535,8 @@ class TestExportProvider(
         repl_state = _extract_repl_state(volumes_info) if incremental else None
 
         disk_mappings = source_resources.get("disk_mappings")
+        container_id = None
+        hotplugged = []
         if disk_mappings is None:
             # Minion pool case: "source_resources" only carries the pool minion's
             # container_id. the block devices were never attached to the container,
@@ -376,53 +544,63 @@ class TestExportProvider(
             container_id = source_resources["container_id"]
             block_devices = source_environment.get("instance_block_devices", {})
             block_device_paths = block_devices.get(instance_name, [])
-            for path in block_device_paths:
+            hotplugged = block_device_paths + _get_partition_device_paths(
+                block_device_paths
+            )
+            for path in hotplugged:
                 test_utils.hotplug_device_to_container(container_id, path)
 
             disk_mappings = {
                 os.path.basename(path): path for path in block_device_paths
             }
 
-        replicator = self._make_replicator(
-            source_conn_info, self._event_manager(), volumes_info, repl_state
-        )
-        replicator.init_replicator()
-        if incremental:
-            # The replicator process is already running, either started by
-            # deploy_replica_source_resources() or persisting on a pool minion across
-            # executions, and it only loads the state file and computes whole-disk
-            # checksums at startup. Without restarting it, the previous replica state
-            # would be ignored (resulting in full syncs), and "verify_disk_integrity"
-            # would compare against a stale, pre-sync checksum on a pool minion.
-            replicator.update_state(repl_state or [], restart=True)
-        replicator.wait_for_chunks()
+        try:
+            replicator = self._make_replicator(
+                source_conn_info, self._event_manager(), volumes_info, repl_state
+            )
+            replicator.init_replicator()
+            if incremental:
+                # The replicator process is already running, either started by
+                # deploy_replica_source_resources() or persisting on a pool minion across
+                # executions, and it only loads the state file and computes whole-disk
+                # checksums at startup. Without restarting it, the previous replica state
+                # would be ignored (resulting in full syncs), and "verify_disk_integrity"
+                # would compare against a stale, pre-sync checksum on a pool minion.
+                replicator.update_state(repl_state or [], restart=True)
+            replicator.wait_for_chunks()
 
-        source_volumes_info = [
-            {
-                "disk_id": vol["disk_id"],
-                "disk_path": disk_mappings.get(vol["disk_id"], vol["disk_id"]),
-            }
-            for vol in volumes_info
-            if vol.get(constants.VOLUME_INFO_REPLICATE_DISK_DATA, True)
-        ]
-        for vol in volumes_info:
-            if not vol.get(constants.VOLUME_INFO_REPLICATE_DISK_DATA, True):
-                LOG.debug(
-                    "Skipping replication for disk '%s' "
-                    "(replicate_disk_data is False; the disk is replicated "
-                    "by its owner instance's task).",
-                    vol.get("disk_id"),
-                )
+            source_volumes_info = [
+                {
+                    "disk_id": vol["disk_id"],
+                    "disk_path": disk_mappings.get(vol["disk_id"], vol["disk_id"]),
+                }
+                for vol in volumes_info
+                if vol.get(constants.VOLUME_INFO_REPLICATE_DISK_DATA, True)
+            ]
+            for vol in volumes_info:
+                if not vol.get(constants.VOLUME_INFO_REPLICATE_DISK_DATA, True):
+                    LOG.debug(
+                        "Skipping replication for disk '%s' "
+                        "(replicate_disk_data is False; the disk is replicated "
+                        "by its owner instance's task).",
+                        vol.get("disk_id"),
+                    )
 
-        backup_writer = backup_writers.BackupWritersFactory(
-            target_conn_info, volumes_info
-        ).get_writer()
+            backup_writer = backup_writers.BackupWritersFactory(
+                target_conn_info, volumes_info
+            ).get_writer()
 
-        replicator.replicate_disks(
-            source_volumes_info,
-            backup_writer,
-            verify_checksum=source_environment.get("verify_disk_integrity", False),
-        )
+            replicator.replicate_disks(
+                source_volumes_info,
+                backup_writer,
+                verify_checksum=source_environment.get("verify_disk_integrity", False),
+            )
+        finally:
+            # Like a real source provider would, release the disks it attached
+            # for the replication, the minion being reused by other transfers:
+            for path in hotplugged:
+                test_utils.unplug_device_from_container(container_id, path)
+
         return volumes_info
 
     def delete_replica_source_snapshots(
@@ -485,6 +663,14 @@ class TestExportProvider(
 
 
 # Helpers
+def _get_partition_device_paths(block_device_paths):
+    """Return partition device nodes for the given whole-disk paths."""
+    paths = []
+    for path in block_device_paths:
+        paths.extend(osmorphing_utils.list_partitions(path))
+    return paths
+
+
 def _get_block_device_size(device):
     """Return the size in bytes of *device* using its sysfs entry."""
     dev_name = os.path.basename(device)

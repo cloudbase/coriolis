@@ -18,6 +18,25 @@ class UbuntuOSMountTools(base.BaseLinuxOSMountTools):
     def setup(self):
         super(UbuntuOSMountTools, self).setup()
 
+        # NOTE: cryptsetup pulls in keyboard-configuration, whose postinst
+        # prompts interactively for a keyboard layout unless
+        # DEBIAN_FRONTEND=noninteractive is set, which would otherwise hang
+        # the install indefinitely.
+        self._environment['DEBIAN_FRONTEND'] = 'noninteractive'
+
+        # Stop automatic package updates before installing dependencies, as
+        # they can hold the apt/dpkg locks for longer than the install timeout
+        # (especially on images with Persistent=true timers that start on
+        # boot).
+        self._exec_cmd(
+            "sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer "
+            "apt-daily.service apt-daily-upgrade.service "
+            "unattended-upgrades.service || true"
+        )
+        # Recover from any dpkg operation interrupted by stopping a running
+        # unattended upgrade.
+        self._exec_sudo_env_cmd("dpkg --configure --force-confold -a")
+
         # NOTE(aznashwan): it's possible that if the Ubuntu minion has
         # unattended automatic upgrades enabled, the package list
         # locks (/var/lib/apt/lists/lock*) may be held because
@@ -32,11 +51,6 @@ class UbuntuOSMountTools(base.BaseLinuxOSMountTools):
         # NOTE(aznashwan): in case an unattended upgrade is already happening
         # and is at the package installation stage (in which case the
         # /var/lib/dpkg/* locks will be held), we pass a 10-minute timeout:
-        # NOTE: cryptsetup pulls in keyboard-configuration, whose postinst
-        # prompts interactively for a keyboard layout unless
-        # DEBIAN_FRONTEND=noninteractive is set, which would otherwise hang
-        # the install indefinitely.
-        self._environment['DEBIAN_FRONTEND'] = 'noninteractive'
         self._exec_sudo_env_cmd(
             "apt-get -o DPkg::Lock::Timeout=600 install lvm2 psmisc cryptsetup -y"
         )

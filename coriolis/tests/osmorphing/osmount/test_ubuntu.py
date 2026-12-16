@@ -46,6 +46,7 @@ class UbuntuOSMountToolsTestCase(test_base.CoriolisBaseTestCase):
         # which sudo-rs (the default on Ubuntu 26.04) does not support.
         mock_exec_sudo_env_cmd.assert_has_calls(
             [
+                mock.call("dpkg --configure --force-confold -a"),
                 mock.call("apt-get update -y"),
                 mock.call(
                     "apt-get -o DPkg::Lock::Timeout=600 "
@@ -57,7 +58,15 @@ class UbuntuOSMountToolsTestCase(test_base.CoriolisBaseTestCase):
         # would otherwise prompt for a keyboard layout and hang the install.
         self.assertEqual('noninteractive', self.tools._environment['DEBIAN_FRONTEND'])
         mock_exec_cmd.assert_has_calls(
-            [mock.call("sudo modprobe dm-mod"), mock.call("sudo modprobe dm-crypt")]
+            [
+                mock.call(
+                    "sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer "
+                    "apt-daily.service apt-daily-upgrade.service "
+                    "unattended-upgrades.service || true"
+                ),
+                mock.call("sudo modprobe dm-mod"),
+                mock.call("sudo modprobe dm-crypt"),
+            ]
         )
 
     @mock.patch.object(ubuntu.utils, 'exec_ssh_cmd')

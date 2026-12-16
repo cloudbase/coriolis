@@ -23,11 +23,37 @@ source:
   # connection_info is passed to the source endpoint.
   connection_info: null
 
+  # Optional fixed source instance for non-scenario tests.
+  instance_name: null
+
+  # OS morphing scenario fixtures, keyed by scenario name. External providers
+  # normally use instance_name; the in-tree test provider can use image_path
+  # and luks_key instead. Scenario entries may also carry source_environment,
+  # destination_environment and guest_ssh.
+  scenarios: {}
+  #   ubuntu-24.04-luks-bios:
+  #     instance_name: existing-test-vm
+  #     destination_environment:
+  #       encrypted_disks_passphrase: existing-luks-passphrase
+  #     guest_ssh:
+  #       username: ubuntu
+  #       password: existing-guest-password
+  #       # or pkey_path: /path/to/guest/private_key
+  #
+  # The in-tree source test provider can instead use:
+  #   ubuntu-24.04-luks-bios:
+  #     image_path: /path/to/ubuntu-24.04-luks-bios.qcow2
+  #     luks_key: existing-luks-passphrase
+  #     destination_environment:
+  #       encrypted_disks_passphrase: existing-luks-passphrase
+
   # source_environment options merged into each transfer's source_environment.
   environment: {}
 
 destination:
-  # Dotted path to an Import Provider to test. Must also implement BaseTestImportProvider
+  # Dotted path to an Import Provider to test. Must also implement BaseTestImportProvider.
+  # The OS morphing scenario tests require an external destination provider
+  # that creates a real VM; they skip with the in-tree test provider.
   provider: "coriolis.tests.integration.test_provider.imp.TestImportProvider"
 
   # connection_info is passed to the destination endpoint.

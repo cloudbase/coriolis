@@ -8,7 +8,7 @@ import uuid
 
 from oslo_log import log as logging
 
-from coriolis import exception, utils
+from coriolis import constants, exception, utils
 from coriolis.osmorphing import base
 
 RED_HAT_DISTRO_IDENTIFIER = "Red Hat Enterprise Linux"
@@ -287,9 +287,56 @@ class BaseRedHatMorphingTools(base.BaseLinuxOSMorphingTools):
         else:
             LOG.debug("Skipping package 'grubby' as it's already installed")
 
+    def _install_uefi_fallback_bootloader(self):
+        """Install the removable UEFI bootloader on the ESP.
+
+        A migrated disk may be booted by a hypervisor without the original
+        UEFI NVRAM boot entry (e.g. CloudStack creates a new VM for the
+        final disk). In that case the firmware only finds the disk through
+        ``EFI/BOOT/BOOTX64.EFI``, so make sure the fallback is present.
+        """
+        try:
+            self._exec_cmd_chroot("mountpoint -q /boot/efi")
+        except exception.CoriolisException:
+            LOG.warning(
+                "No EFI System Partition mounted at /boot/efi; skipping "
+                "removable UEFI bootloader installation."
+            )
+            return
+
+        arch = self._exec_cmd_chroot("uname -m").splitlines()[0]
+        target_arch = {"x86_64": "x86_64", "aarch64": "aa64"}.get(arch)
+        if not target_arch:
+            LOG.warning(
+                "Can't create a removable UEFI bootloader for unsupported "
+                "architecture: %s",
+                arch,
+            )
+            return
+
+        modules_dir = "/usr/lib/grub/%s-efi" % target_arch
+        if not self._test_path_chroot(modules_dir):
+            package = {
+                "x86_64": "grub2-efi-x64-modules",
+                "aarch64": "grub2-efi-aa64-modules",
+            }.get(arch)
+            if package:
+                LOG.info("Installing %s to provide the GRUB EFI modules", package)
+                self._yum_install([package])
+
+        self._exec_cmd_chroot(
+            "grub2-install --removable --force --target=%s-efi "
+            "--efi-directory=/boot/efi" % target_arch
+        )
+
     def post_packages_install(self, package_names):
         self._configure_cloud_init()
         self._run_dracut()
+        if (
+            self._osmorphing_parameters.get("firmware_type")
+            == constants.FIRMWARE_TYPE_EFI
+        ):
+            self._install_uefi_fallback_bootloader()
         self._set_selinux_autorelabel()
         super(BaseRedHatMorphingTools, self).post_packages_install(package_names)
 

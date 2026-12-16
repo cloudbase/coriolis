@@ -143,7 +143,14 @@ class LinuxLUKSMixin:
             LOG.debug("Device '%s' is not a LUKS container; skipping.", dev_path)
             return None
 
-        mapper_name = "coriolis_%s" % os.path.basename(dev_path)
+        if self._luks_opened:
+            mapper_name = "coriolis_%s" % os.path.basename(dev_path)
+        else:
+            # The first LUKS device is the root filesystem. Use the name
+            # from the image's crypttab: Debian's cryptsetup-initramfs hook
+            # checks the mounted root's mapper name against the crypttab
+            # target, and skips the root entry (and its keyfile) otherwise.
+            mapper_name = "luks-root"
         key_path = "/tmp/%s.key" % mapper_name
         with self._auth_luks(passphrase, key_path):
             self._exec_cmd(
@@ -551,6 +558,51 @@ class LinuxLUKSMixin:
 
         return args
 
+    def _rename_mappers_for_initramfs(self, os_root_dir):
+        """Temporarily use the crypttab target names for the open mappers.
+
+        Debian's cryptsetup-initramfs hook checks that the target mapper's
+        underlying device matches the crypttab source. OS-morphing opens the
+        LUKS device as ``coriolis_<dev>``, while crypttab (and the final
+        boot) uses the image's name (e.g. ``luks-root``), so the hook rejects
+        the root entry and the keyfile is not embedded in the initramfs.
+        Rename the mappers for the duration of the rebuild.
+        """
+        crypttab_path = os.path.join(os_root_dir, "etc/crypttab")
+        if not utils.test_ssh_path(self._ssh, crypttab_path):
+            return []
+
+        content = utils.read_ssh_file(self._ssh, crypttab_path).decode("utf-8")
+        uuid_to_target = {}
+        for line in content.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            parts = stripped.split(None, 3)
+            if len(parts) < 2:
+                continue
+            match = re.match(r"UUID=([0-9a-f-]+)", parts[1], re.IGNORECASE)
+            if match:
+                uuid_to_target[match.group(1).lower()] = parts[0]
+
+        renames = []
+        for mapper, dev_path in self._luks_opened:
+            try:
+                luks_uuid = self._get_luks_uuid(dev_path)
+            except Exception:
+                continue
+            target = uuid_to_target.get((luks_uuid or "").lower())
+            if not target or target == mapper:
+                continue
+            self._exec_cmd("sudo dmsetup rename %s %s" % (mapper, target))
+            renames.append((target, mapper))
+            LOG.info(
+                "Renamed LUKS mapper '%s' to '%s' for the initramfs rebuild",
+                mapper,
+                target,
+            )
+        return renames
+
     def _rebuild_initramfs(self, os_root_dir):
         """Rebuild the initramfs inside the mounted OS chroot.
 
@@ -558,7 +610,14 @@ class LinuxLUKSMixin:
         """
         tool = self._detect_initramfs_tool(os_root_dir)
         if tool == "update-initramfs":
-            self._exec_cmd("sudo chroot %s update-initramfs -u -k all" % os_root_dir)
+            renames = self._rename_mappers_for_initramfs(os_root_dir)
+            try:
+                self._exec_cmd(
+                    "sudo chroot %s update-initramfs -u -k all" % os_root_dir
+                )
+            finally:
+                for target, mapper in renames:
+                    self._exec_cmd("sudo dmsetup rename %s %s" % (target, mapper))
         elif tool == "dracut":
             self._rebuild_initramfs_dracut(os_root_dir)
         else:
@@ -633,6 +692,11 @@ class LinuxLUKSMixin:
         (e.g.: ``/dev/mapper/coriolis_foo``). The initramfs opens LUKS device
         using the name from crypttab (e.g.: ``/dev/mapper/luks-root``). They
         must match, so replace the osmount names in every grub.cfg we find.
+
+        ``update-grub`` may also emit an empty ``root=PARTUUID=`` (or
+        ``root=UUID=``) because ``grub-probe`` cannot resolve the LUKS mapper
+        from inside the chroot. In that case, point the root entry at the
+        crypttab mapper name, which the initramfs creates.
         """
         if not self._luks_opened:
             return
@@ -665,9 +729,11 @@ class LinuxLUKSMixin:
             return
 
         # Map osmount mapper name -> crypttab mapper name for every opened
-        # LUKS device that appears in crypttab.
+        # LUKS device that appears in crypttab. The first opened LUKS device
+        # is the root filesystem.
         replacements = {}
-        for _, dev_path in self._luks_opened:
+        root_crypttab_name = None
+        for index, (_, dev_path) in enumerate(self._luks_opened):
             luks_uuid = self._get_luks_uuid(dev_path)
             if not luks_uuid:
                 continue
@@ -676,13 +742,16 @@ class LinuxLUKSMixin:
             if not crypttab_name:
                 continue
 
+            if index == 0:
+                root_crypttab_name = crypttab_name
+
             osmount_name = "coriolis_%s" % os.path.basename(dev_path)
             if osmount_name != crypttab_name:
                 replacements["/dev/mapper/%s" % osmount_name] = (
                     "/dev/mapper/%s" % crypttab_name
                 )
 
-        if not replacements:
+        if not replacements and not root_crypttab_name:
             return
 
         for rel_cfg in ["boot/grub/grub.cfg", "boot/grub2/grub.cfg"]:
@@ -699,6 +768,22 @@ class LinuxLUKSMixin:
                 content = content.replace(old, new)
                 modified = True
                 LOG.info("grub.cfg: replaced '%s' -> '%s'", old, new)
+
+            if root_crypttab_name:
+                root_mapper = "/dev/mapper/%s" % root_crypttab_name
+                content, count = re.subn(
+                    r"\broot=PARTUUID=\S*", "root=%s" % root_mapper, content
+                )
+                if count:
+                    modified = True
+                    LOG.info("grub.cfg: set root to '%s' from PARTUUID", root_mapper)
+
+                content, count = re.subn(
+                    r"\broot=UUID=(?=\s|$)", "root=%s" % root_mapper, content
+                )
+                if count:
+                    modified = True
+                    LOG.info("grub.cfg: set root to '%s' from UUID", root_mapper)
 
             if modified:
                 self._write_remote_file(cfg_path, content)

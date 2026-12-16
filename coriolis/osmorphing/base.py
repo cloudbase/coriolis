@@ -460,9 +460,25 @@ class BaseLinuxOSMorphingTools(BaseOSMorphingTools):
     def pre_packages_install(self, package_names):
         self._copy_resolv_conf()
 
+    def _generate_ssh_host_keys(self):
+        """Generate any missing SSH host keys in the guest.
+
+        Some cloud images ship without host keys and rely on cloud-init to
+        create them on first boot. Morphed guests may boot with a datasource
+        that does not run that module, leaving sshd unable to start.
+        """
+        try:
+            self._exec_cmd_chroot("ssh-keygen -A")
+        except exception.CoriolisException:
+            LOG.warning(
+                "Could not generate SSH host keys: %s",
+                utils.get_exception_details(),
+            )
+
     def post_packages_install(self, package_names):
         self._run_scheduled_grub2_update()
         self._restore_resolv_conf()
+        self._generate_ssh_host_keys()
 
     def pre_packages_uninstall(self, package_names):
         self._copy_resolv_conf()

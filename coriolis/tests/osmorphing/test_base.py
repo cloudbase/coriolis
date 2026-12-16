@@ -321,14 +321,25 @@ class BaseLinuxOSMorphingToolsTestBase(test_base.CoriolisBaseTestCase):
         self.os_morphing_tools.pre_packages_install(mock.sentinel.package_name)
         mock_copy_resolv_conf.assert_called_once_with()
 
+    @mock.patch.object(base.BaseLinuxOSMorphingTools, '_generate_ssh_host_keys')
     @mock.patch.object(base.BaseLinuxOSMorphingTools, '_run_scheduled_grub2_update')
     @mock.patch.object(base.BaseLinuxOSMorphingTools, '_restore_resolv_conf')
     def test_post_packages_install(
-        self, mock_restore_resolv_conf, mock_run_scheduled_grub2_update
+        self,
+        mock_restore_resolv_conf,
+        mock_run_scheduled_grub2_update,
+        mock_generate_ssh_host_keys,
     ):
         self.os_morphing_tools.post_packages_install(mock.sentinel.package_name)
         mock_run_scheduled_grub2_update.assert_called_once_with()
         mock_restore_resolv_conf.assert_called_once_with()
+        mock_generate_ssh_host_keys.assert_called_once_with()
+
+    @mock.patch.object(base.BaseLinuxOSMorphingTools, '_exec_cmd_chroot')
+    def test__generate_ssh_host_keys(self, mock_exec_cmd_chroot):
+        self.os_morphing_tools._generate_ssh_host_keys()
+
+        mock_exec_cmd_chroot.assert_called_once_with("ssh-keygen -A")
 
     @mock.patch.object(base.BaseLinuxOSMorphingTools, '_copy_resolv_conf')
     def test_pre_packages_uninstall(self, mock_copy_resolv_conf):

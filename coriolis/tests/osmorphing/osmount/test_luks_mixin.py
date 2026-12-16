@@ -146,11 +146,11 @@ class LinuxLUKSMixinTestCase(test_base.CoriolisBaseTestCase):
 
         result = self.mixin._unlock_luks_device(_DEV, _PASSPHRASE)
 
-        self.assertEqual(result, "/dev/mapper/coriolis_sda")
-        mock_auth_luks.assert_called_once_with(_PASSPHRASE, "/tmp/coriolis_sda.key")
+        self.assertEqual(result, "/dev/mapper/luks-root")
+        mock_auth_luks.assert_called_once_with(_PASSPHRASE, "/tmp/luks-root.key")
         mock_exec_cmd.assert_called_once_with(
             "sudo cryptsetup luksOpen --disable-keyring "
-            "--key-file /tmp/coriolis_sda.key %s coriolis_sda" % _DEV
+            "--key-file /tmp/luks-root.key %s luks-root" % _DEV
         )
 
     @mock.patch.object(base.BaseSSHOSMountTools, "_exec_cmd")
@@ -772,3 +772,44 @@ class LinuxLUKSMixinTestCase(test_base.CoriolisBaseTestCase):
         written = mock_write_file.call_args[0][1]
         self.assertIn('/dev/mapper/luks-root', written)
         self.assertNotIn('/dev/mapper/coriolis_sda', written)
+
+    @mock.patch.object(luks_mixin.LinuxLUKSMixin, '_write_remote_file')
+    @mock.patch.object(luks_mixin.LinuxLUKSMixin, '_get_luks_uuid')
+    @mock.patch.object(base.BaseSSHOSMountTools, '_exec_cmd')
+    @mock.patch.object(luks_mixin.utils, 'read_ssh_file')
+    @mock.patch.object(luks_mixin.utils, 'test_ssh_path')
+    def test__fix_grub_luks_root_fixes_empty_root(
+        self,
+        mock_test_path,
+        mock_read_file,
+        mock_exec,
+        mock_get_luks_uuid,
+        mock_write_file,
+    ):
+        self.mixin._luks_opened = [("luks-root", _DEV)]
+        mock_get_luks_uuid.return_value = _UUID
+        mock_read_file.return_value = (
+            'luks-root UUID=%s /etc/luks/coriolis_%s.key luks,initramfs\n'
+            % (_UUID.lower(), _UUID.lower())
+        ).encode("utf-8")
+        grub_content = (
+            'linux /vmlinuz root=PARTUUID= ro console=tty0\n'
+            'linux /vmlinuz root=PARTUUID=1234 ro console=tty0\n'
+            'linux /vmlinuz root=UUID= ro console=tty0\n'
+        )
+        grub_path = os.path.join(_OS_ROOT_DIR, 'boot/grub/grub.cfg')
+        crypttab_path = os.path.join(_OS_ROOT_DIR, 'etc/crypttab')
+        mock_test_path.side_effect = lambda _ssh, path: (
+            path in (crypttab_path, grub_path)
+        )
+        mock_exec.return_value = grub_content
+
+        self.mixin._fix_grub_luks_root(_OS_ROOT_DIR)
+
+        written = mock_write_file.call_args[0][1]
+        self.assertEqual(
+            written,
+            'linux /vmlinuz root=/dev/mapper/luks-root ro console=tty0\n'
+            'linux /vmlinuz root=/dev/mapper/luks-root ro console=tty0\n'
+            'linux /vmlinuz root=/dev/mapper/luks-root ro console=tty0\n',
+        )

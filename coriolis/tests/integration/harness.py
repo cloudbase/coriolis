@@ -114,6 +114,7 @@ def _load_providers_config():
             "connection_info": src_config.get("connection_info"),
             "environment": src_config.get("environment") or {},
             "instance_name": src_config.get("instance_name"),
+            "scenarios": src_config.get("scenarios") or {},
             "minion_pool_environment": src_config.get("minion_pool_environment") or {},
         },
         "destination": {
