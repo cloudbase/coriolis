@@ -5,6 +5,7 @@
 import base64
 import binascii
 import copy
+import errno
 import functools
 import hashlib
 import io
@@ -364,8 +365,13 @@ def test_ssh_path(ssh, remote_path):
         sftp.stat(remote_path)
         return True
     except IOError as ex:
-        if ex.args[0] == 2:
+        if ex.args[0] == errno.ENOENT:
             return False
+        if ex.args[0] == errno.EACCES:
+            # The path exists but the SSH user is not allowed to stat it
+            # (e.g. a root-only /boot directory). Callers that need its
+            # contents use sudo, so report the path as present.
+            return True
         raise
 
 
@@ -985,7 +991,11 @@ def _write_systemd(ssh, cmdline, svcname, run_as=None, start=True):
     if test_ssh_path(ssh, serviceFilePath):
         exec_ssh_cmd(ssh, "sudo systemctl enable %s" % svcname, get_pty=False)
         if start:
-            exec_ssh_cmd(ssh, "sudo systemctl start %s" % svcname, get_pty=False)
+            # The service may be left over from a previous transfer. A plain
+            # "start" is a no-op on an already-running service, which leaves
+            # a stuck replicator/writer process in place. Restart it so every
+            # setup gets a fresh process with the current arguments.
+            exec_ssh_cmd(ssh, "sudo systemctl restart %s" % svcname, get_pty=False)
         return
 
     def _reload_and_start(start=True):
