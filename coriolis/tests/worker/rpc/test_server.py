@@ -226,7 +226,7 @@ class WorkerServerEndpointTestCase(test_base.CoriolisBaseTestCase):
         mock_wait_process.return_value = "Test string"
         self.assertRaises(exception.TaskProcessException, call_exec_task_process)
 
-    @mock.patch.object(server.WorkerServerEndpoint, "_delete_untracked_worker")
+    @mock.patch.object(server.WorkerServerEndpoint, "_clean_up_after_given_up_task")
     @mock.patch.object(server.WorkerServerEndpoint, "_wait_for_process")
     @mock.patch.object(server.WorkerServerEndpoint, "cancel_task")
     @mock.patch.object(
@@ -637,6 +637,34 @@ class WorkerServerEndpointTestCase(test_base.CoriolisBaseTestCase):
             constants.TASK_TYPE_DELETE_TRANSFER_SOURCE_RESOURCES,
             *args,
             {"source_resources": "new", "source_environment": "env"},
+            report_to_conductor=False,
+        )
+        mock_client.set_task_error.assert_not_called()
+
+    @mock.patch.object(server.WorkerServerEndpoint, "_exec_task_process")
+    @mock.patch.object(server.WorkerServerEndpoint, "_rpc_conductor_client")
+    @mock.patch.object(utils, "sanitize_task_info")
+    def test_exec_task_detaches_disks_of_given_up_attachment(
+        self, _, mock_client, mock_exec
+    ):
+        mock_client.task_completed.return_value = True
+        mock_exec.side_effect = [{"volumes_info": "attached"}, {}]
+        args = (mock.sentinel.origin, mock.sentinel.destination, mock.sentinel.instance)
+
+        self.server.exec_task(
+            mock.sentinel.context,
+            mock.sentinel.task_id,
+            constants.TASK_TYPE_ATTACH_VOLUMES_TO_DESTINATION_MINION,
+            *args,
+            {"volumes_info": "detached", "destination_minion_machine_id": "m1"},
+        )
+
+        mock_exec.assert_called_with(
+            mock.sentinel.context,
+            None,
+            constants.TASK_TYPE_DETACH_VOLUMES_FROM_DESTINATION_MINION,
+            *args,
+            {"volumes_info": "attached", "destination_minion_machine_id": "m1"},
             report_to_conductor=False,
         )
         mock_client.set_task_error.assert_not_called()
