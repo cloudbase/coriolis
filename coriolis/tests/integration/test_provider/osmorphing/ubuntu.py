@@ -5,7 +5,7 @@
 Ubuntu OS Morphing tools.
 """
 
-from coriolis.osmorphing import ubuntu
+from coriolis.osmorphing import luks, ubuntu
 
 
 class TestUbuntuOSMorphingTools(ubuntu.BaseUbuntuMorphingTools):
@@ -18,7 +18,9 @@ class TestUbuntuOSMorphingTools(ubuntu.BaseUbuntuMorphingTools):
     }
 
 
-class LUKSTestUbuntuOSMorphingTools(TestUbuntuOSMorphingTools):
+class LUKSTestUbuntuOSMorphingTools(
+    luks.UbuntuLUKSMorphingMixin, TestUbuntuOSMorphingTools
+):
     """Ubuntu morphing tools for LUKS integration tests.
 
     Extends the base test tools with initramfs-tools and cryptsetup-initramfs,
@@ -26,10 +28,7 @@ class LUKSTestUbuntuOSMorphingTools(TestUbuntuOSMorphingTools):
     image omits them; they must be installed so initramfs can be rebuilt.
     """
 
-    _packages = {
-        None: [
-            ("jq", True),
-            ("initramfs-tools", False),
-            ("cryptsetup-initramfs", False),
-        ],
-    }
+    _LUKS_PACKAGES = [
+        ("initramfs-tools", False),
+        ("cryptsetup-initramfs", False),
+    ]
