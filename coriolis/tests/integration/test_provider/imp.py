@@ -319,7 +319,11 @@ class TestImportProvider(
             for vol in volumes_info
             if common.get_host_device(vol)
         ]
-        info = {"devices": devices}
+        info = {
+            "devices": devices,
+            "volumes_info": volumes_info,
+            "clone_disks": clone_disks,
+        }
 
         passphrase = target_environment.get(constants.ENCRYPTED_DISKS_PASS)
         if passphrase:
