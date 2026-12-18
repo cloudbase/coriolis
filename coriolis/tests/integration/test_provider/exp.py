@@ -40,11 +40,8 @@ LOG = logging.getLogger(__name__)
 # Real VMs always have at least one NIC; destination providers may reject an
 # instance with no NIC. "network_map" in the destination's environment options
 # must map "test-network" to an existing network on the destination.
-_TEST_NIC = {
-    "id": "fa:16:3e:12:34:56",
-    "network_name": "test-network",
-    "mac_address": "fa:16:3e:12:34:56",
-}
+_TEST_NIC_NETWORK_NAME = "test-network"
+_TEST_NIC_MAC_PREFIX = "fa:16:3e"
 
 # Name prefixes used by deploy_replica_source_resources.
 _CONTAINER_PREFIXES = ("coriolis-replicator-",)
@@ -83,14 +80,40 @@ class TestExportProvider(
     def __init__(self, event_handler):
         self._event_handler = event_handler
         self._test_devices = {}  # instance_name -> loop device path
+        self._test_nics = {}  # instance_name -> test NIC info
+
+    def _get_test_nic(self, instance_name):
+        """Return a stable, unique NIC for the given test instance.
+
+        Reusing one hard-coded MAC across sequential test VMs makes DHCP
+        servers hand out a stale lease, which can leave the final VM
+        unreachable. Generate a fresh locally-administered MAC per instance.
+        """
+        nic = self._test_nics.get(instance_name)
+        if nic is None:
+            mac = "%s:%02x:%02x:%02x" % (
+                _TEST_NIC_MAC_PREFIX,
+                *uuid.uuid4().bytes[:3],
+            )
+            nic = {
+                "id": mac,
+                "network_name": _TEST_NIC_NETWORK_NAME,
+                "mac_address": mac,
+            }
+            self._test_nics[instance_name] = nic
+        return nic
 
     # BaseTestExportProvider - test only
 
     def initialize(self, connection_info: dict, source_config: dict):
-        self._initial_containers = test_utils.list_containers(_CONTAINER_PREFIXES)
+        self._initial_containers = test_utils.list_containers(
+            self._get_container_prefixes(_CONTAINER_PREFIXES)
+        )
 
     def teardown(self, connection_info: dict):
-        new_containers = test_utils.list_containers(_CONTAINER_PREFIXES)
+        new_containers = test_utils.list_containers(
+            self._get_container_prefixes(_CONTAINER_PREFIXES)
+        )
         leaked_containers = new_containers - self._initial_containers
 
         if not leaked_containers:
@@ -130,6 +153,7 @@ class TestExportProvider(
         }
 
     def delete_test_instance(self, instance_name: str):
+        self._test_nics.pop(instance_name, None)
         device = self._test_devices.pop(instance_name, None)
         if device:
             test_utils.remove_loop_device(device)
@@ -244,7 +268,7 @@ class TestExportProvider(
             "nested_virtualization": False,
             "devices": {
                 "disks": [],
-                "nics": [_TEST_NIC],
+                "nics": [self._get_test_nic(name)],
                 "cdroms": [],
                 "serial_ports": [],
                 "floppies": [],
@@ -304,7 +328,7 @@ class TestExportProvider(
                     }
                     for path in block_device_paths
                 ],
-                "nics": [_TEST_NIC],
+                "nics": [self._get_test_nic(instance_name)],
                 "cdroms": [],
                 "serial_ports": [],
                 "floppies": [],

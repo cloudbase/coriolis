@@ -28,6 +28,8 @@ class DiagnosticsTest(base.CoriolisIntegrationTestBase):
         ifname = None
         for entry in diag.ip_addresses:
             name = list(entry.keys())[0]
+            if name.startswith("veth"):
+                continue
             if entry[name]["ipv4"]:
                 diag_ip_addr = entry
                 ifname = name
@@ -50,6 +52,15 @@ class DiagnosticsTest(base.CoriolisIntegrationTestBase):
             self.assertIn(key, actual)
             actual.pop(key)
             expected.pop(key)
+
+        # Docker / container veth interfaces can be added or removed between the
+        # API call and the direct call below, so exclude the ephemeral ones.
+        for info in (actual, expected):
+            info["ip_addresses"] = [
+                entry
+                for entry in info["ip_addresses"]
+                if not list(entry.keys())[0].startswith("veth")
+            ]
 
         self.assertEqual(actual, expected)
         self._assert_filesystems(diag.filesystems)
