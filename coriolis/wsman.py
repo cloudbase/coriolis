@@ -171,9 +171,11 @@ class WSManConnection(object):
         )
 
         if exit_code:
-            raise exception.CoriolisException(
+            raise exception.WinRMCommandFailed(
                 "Command \"%s\" failed with exit code: %s\n"
-                "stdout: %s\nstd_err: %s" % (sanitized_cmd, exit_code, std_out, std_err)
+                "stdout: %s\nstd_err: %s"
+                % (sanitized_cmd, exit_code, std_out, std_err),
+                exit_code=exit_code,
             )
 
         if include_stderr:

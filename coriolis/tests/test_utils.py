@@ -592,7 +592,8 @@ class UtilsTestCase(test_base.CoriolisBaseTestCase):
 
         with self.assertRaises(exception.SSHCommandFailed) as ex:
             utils.exec_ssh_cmd(self.mock_ssh, "command")
-            self.assertEqual(1, ex.exception.exit_code)
+        self.assertEqual(1, ex.exception.exit_code)
+        self.assertIsInstance(ex.exception, exception.CommandFailed)
 
         self.mock_ssh.exec_command.assert_called_once_with(
             "command", environment=None, get_pty=False, timeout=None
@@ -607,12 +608,9 @@ class UtilsTestCase(test_base.CoriolisBaseTestCase):
             self.mock_stdout,
         )
 
-        self.assertRaises(
-            exception.SSHCommandNotFoundException,
-            utils.exec_ssh_cmd,
-            self.mock_ssh,
-            "command",
-        )
+        with self.assertRaises(exception.SSHCommandNotFoundException) as ex:
+            utils.exec_ssh_cmd(self.mock_ssh, "command")
+        self.assertIsInstance(ex.exception, exception.CommandFailed)
 
     def test_exec_ssh_cmd_exit_code_127(self):
         self.mock_stdout.read.return_value = b''
@@ -899,10 +897,21 @@ class UtilsTestCase(test_base.CoriolisBaseTestCase):
 
     @mock.patch("time.sleep")
     def test_run_xfs_repair_exception(self, mock_sleep):
-        self.mock_ssh.exec_command.side_effect = Exception()
+        self.mock_ssh.exec_command.side_effect = exception.CommandFailed
 
         with self.assertLogs('coriolis.utils', level=logging.WARN):
             utils.run_xfs_repair(self.mock_ssh, "/dev/sda1")
+
+    @mock.patch("time.sleep")
+    def test_run_xfs_repair_timeout_propagates(self, mock_sleep):
+        self.mock_ssh.exec_command.side_effect = exception.MinionMachineCommandTimeout()
+
+        self.assertRaises(
+            exception.MinionMachineCommandTimeout,
+            utils.run_xfs_repair,
+            self.mock_ssh,
+            "/dev/sda1",
+        )
 
     @mock.patch('socket.socket')
     def test_check_port_open_success(self, mock_socket):
@@ -1504,7 +1513,7 @@ class UtilsTestCase(test_base.CoriolisBaseTestCase):
         mock_write_ssh_file.return_value = None
         mock_exec_ssh_cmd.side_effect = [
             None,
-            exception.CoriolisException(),
+            exception.CommandFailed(),
             None,
             None,
             None,
@@ -1528,6 +1537,34 @@ class UtilsTestCase(test_base.CoriolisBaseTestCase):
         )
         mock_write_ssh_file.assert_called_once_with(
             self.mock_ssh, '/tmp/uuid.service', mock.ANY
+        )
+
+    @mock.patch('coriolis.utils.exec_ssh_cmd')
+    @mock.patch('coriolis.utils.write_ssh_file')
+    @mock.patch('coriolis.utils.test_ssh_path')
+    @mock.patch.object(uuid, 'uuid4')
+    def test_write_systemd_service_selinux_timeout_propagates(
+        self, mock_uuid, mock_test_ssh, mock_write_ssh_file, mock_exec_ssh_cmd
+    ):
+        mock_uuid.return_value = 'uuid'
+        mock_test_ssh.side_effect = [True, False]
+        mock_write_ssh_file.return_value = None
+        mock_exec_ssh_cmd.side_effect = [
+            None,
+            exception.MinionMachineCommandTimeout(),
+        ]
+
+        _write_systemd_undecorated = testutils.get_wrapped_function(
+            utils._write_systemd
+        )
+
+        self.assertRaises(
+            exception.MinionMachineCommandTimeout,
+            _write_systemd_undecorated,
+            self.mock_ssh,
+            '/test/file',
+            'svc_name',
+            start=True,
         )
 
     @mock.patch('coriolis.utils.exec_ssh_cmd')

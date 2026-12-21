@@ -1341,10 +1341,20 @@ class ReplicatorTestCase(test_base.CoriolisBaseTestCase):
 
     @mock.patch.object(replicator_module.utils, 'exec_ssh_cmd')
     def test__change_binary_se_context_with_exception(self, mock_exec_ssh_cmd):
-        mock_exec_ssh_cmd.side_effect = exception.CoriolisException()
+        mock_exec_ssh_cmd.side_effect = exception.CommandFailed
 
         with self.assertLogs('coriolis.providers.replicator', level=logging.WARN):
             self.replicator._change_binary_se_context(self._ssh)
+
+    @mock.patch.object(replicator_module.utils, 'exec_ssh_cmd')
+    def test__change_binary_se_context_timeout_propagates(self, mock_exec_ssh_cmd):
+        mock_exec_ssh_cmd.side_effect = exception.MinionMachineCommandTimeout
+
+        self.assertRaises(
+            exception.MinionMachineCommandTimeout,
+            self.replicator._change_binary_se_context,
+            self._ssh,
+        )
 
     @mock.patch.object(replicator_module.Replicator, '_get_replicator_state_file')
     @mock.patch.object(replicator_module.Replicator, '_copy_file')

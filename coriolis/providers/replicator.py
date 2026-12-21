@@ -434,7 +434,7 @@ class Replicator(object):
                 self._setup_replicator
             )(self._ssh)
         except Exception:
-            LOG.warn("Failed to setup replicator, trying to reconnect ssh")
+            LOG.warning("Failed to setup replicator, trying to reconnect ssh")
             self._reconnect_ssh()
             self._credentials = utils.retry_on_error(sleep_seconds=5)(
                 self._setup_replicator
@@ -552,7 +552,7 @@ class Replicator(object):
                     new_device_paths
                 )
                 if missing_device_paths:
-                    LOG.warn(
+                    LOG.warning(
                         "The following devices from the previous disk state "
                         "qeury are no longer detected: %s",
                         [
@@ -924,8 +924,8 @@ class Replicator(object):
         cmd = "sudo chcon -t bin_t %s" % REPLICATOR_PATH
         try:
             utils.exec_ssh_cmd(ssh, cmd, get_pty=False)
-        except exception.CoriolisException:
-            LOG.warn(
+        except exception.CommandFailed:
+            LOG.warning(
                 "Could not change SELinux context of replicator binary. Error was:%s",
                 utils.get_exception_details(),
             )

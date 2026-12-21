@@ -156,9 +156,10 @@ class WSManConnectionTestCase(test_base.CoriolisBaseTestCase):
 
     def test_exec_command_exception(self):
         self.conn._protocol.get_command_output.return_value = ("std_out", "std_err", 1)
-        self.assertRaises(
-            exception.CoriolisException, self.conn.exec_command, self.cmd, self.args
-        )
+        with self.assertRaises(exception.WinRMCommandFailed) as ex:
+            self.conn.exec_command(self.cmd, self.args)
+        self.assertEqual(1, ex.exception.exit_code)
+        self.assertIsInstance(ex.exception, exception.CommandFailed)
 
     def test_exec_ps_command(self):
         self.conn.exec_command = mock.Mock()

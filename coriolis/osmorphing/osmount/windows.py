@@ -43,7 +43,7 @@ class WindowsMountTools(base.BaseOSMountTools):
         except exception.NotAuthorized:
             # NOTE: Unauthorized exceptions should be propagated.
             raise
-        except exception.CoriolisException:
+        except exception.CommandFailed:
             LOG.debug(
                 "Failed Windows OSMount OS check: %s", utils.get_exception_details()
             )
@@ -58,7 +58,7 @@ class WindowsMountTools(base.BaseOSMountTools):
         for disk_num in disk_nums:
             try:
                 self._conn.exec_ps_command(f"Set-Disk -IsOffline $False {disk_num}")
-            except exception.CoriolisException:
+            except exception.CommandFailed:
                 LOG.warning(
                     f"Failed setting disk {disk_num} online. Error was: "
                     f"{utils.get_exception_details()}"
@@ -71,7 +71,7 @@ class WindowsMountTools(base.BaseOSMountTools):
         for disk_num in read_only_disk_nums.splitlines():
             try:
                 self._conn.exec_ps_command(f"Set-Disk -IsReadOnly $False {disk_num}")
-            except exception.CoriolisException:
+            except exception.CommandFailed:
                 LOG.warning(
                     f"Failed setting disk {disk_num} RW flag. Error was: "
                     f"{utils.get_exception_details()}"
@@ -96,7 +96,7 @@ class WindowsMountTools(base.BaseOSMountTools):
         for disk_num in disk_nums:
             try:
                 self._conn.exec_ps_command("Set-Disk -IsOffline $True %s" % disk_num)
-            except exception.CoriolisException:
+            except exception.CommandFailed:
                 LOG.warning(
                     "Failed setting disk %s offline. Error was: %s",
                     disk_num,
@@ -131,7 +131,7 @@ class WindowsMountTools(base.BaseOSMountTools):
                         f'-DiskNumber {disk_num} -PartitionNumber {part_num}'
                     )
                     disk_nums.append(disk_num)
-                except exception.CoriolisException:
+                except exception.CommandFailed:
                     LOG.warning(
                         f"Failed setting default drive letter on partition "
                         f"number '{part_num}' of disk number '{disk_num}'. "
@@ -174,7 +174,7 @@ class WindowsMountTools(base.BaseOSMountTools):
                     encrypted_volume_id,
                 )
                 unlocked = True
-            except Exception:
+            except exception.CommandFailed:
                 LOG.info(
                     "Could not unlock volume %s using the specified recovery password.",
                     encrypted_volume_id,

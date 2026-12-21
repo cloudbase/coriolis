@@ -1603,10 +1603,20 @@ class HTTPBackupWriterBootstrapperTestcase(test_base.CoriolisBaseTestCase):
 
     @mock.patch('coriolis.utils.exec_ssh_cmd')
     def test__inject_dport_allow_rule_with_exception(self, mock_exec_ssh_cmd):
-        mock_exec_ssh_cmd.side_effect = exception.CoriolisException()
+        mock_exec_ssh_cmd.side_effect = exception.CommandFailed
 
         with self.assertLogs('coriolis.providers.backup_writers', level=logging.WARN):
             self.bootstrapper._inject_dport_allow_rule(self._ssh)
+
+    @mock.patch('coriolis.utils.exec_ssh_cmd')
+    def test__inject_dport_allow_rule_timeout_propagates(self, mock_exec_ssh_cmd):
+        mock_exec_ssh_cmd.side_effect = exception.MinionMachineCommandTimeout
+
+        self.assertRaises(
+            exception.MinionMachineCommandTimeout,
+            self.bootstrapper._inject_dport_allow_rule,
+            self._ssh,
+        )
 
     @mock.patch('coriolis.utils.exec_ssh_cmd')
     def test__add_firewalld_port(self, mock_exec_ssh_cmd):
@@ -1620,10 +1630,20 @@ class HTTPBackupWriterBootstrapperTestcase(test_base.CoriolisBaseTestCase):
 
     @mock.patch('coriolis.utils.exec_ssh_cmd')
     def test__add_firewalld_port_with_exception(self, mock_exec_ssh_cmd):
-        mock_exec_ssh_cmd.side_effect = exception.CoriolisException()
+        mock_exec_ssh_cmd.side_effect = exception.CommandFailed
 
         with self.assertLogs('coriolis.providers.backup_writers', level=logging.WARN):
             self.bootstrapper._add_firewalld_port(self._ssh)
+
+    @mock.patch('coriolis.utils.exec_ssh_cmd')
+    def test__add_firewalld_port_timeout_propagates(self, mock_exec_ssh_cmd):
+        mock_exec_ssh_cmd.side_effect = exception.MinionMachineCommandTimeout
+
+        self.assertRaises(
+            exception.MinionMachineCommandTimeout,
+            self.bootstrapper._add_firewalld_port,
+            self._ssh,
+        )
 
     @mock.patch('coriolis.utils.exec_ssh_cmd')
     def test__change_binary_se_context(self, mock_exec_ssh_cmd):
@@ -1635,10 +1655,20 @@ class HTTPBackupWriterBootstrapperTestcase(test_base.CoriolisBaseTestCase):
 
     @mock.patch('coriolis.utils.exec_ssh_cmd')
     def test__change_binary_se_context_with_exception(self, mock_exec_ssh_cmd):
-        mock_exec_ssh_cmd.side_effect = exception.CoriolisException()
+        mock_exec_ssh_cmd.side_effect = exception.CommandFailed
 
         with self.assertLogs('coriolis.providers.backup_writers', level=logging.WARN):
             self.bootstrapper._change_binary_se_context(self._ssh)
+
+    @mock.patch('coriolis.utils.exec_ssh_cmd')
+    def test__change_binary_se_context_timeout_propagates(self, mock_exec_ssh_cmd):
+        mock_exec_ssh_cmd.side_effect = exception.MinionMachineCommandTimeout
+
+        self.assertRaises(
+            exception.MinionMachineCommandTimeout,
+            self.bootstrapper._change_binary_se_context,
+            self._ssh,
+        )
 
     @mock.patch('coriolis.utils.exec_ssh_cmd')
     def test__copy_writer_file(self, mock_exec_ssh_cmd):

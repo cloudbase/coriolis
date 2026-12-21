@@ -1250,6 +1250,7 @@ class BaseLinuxOSMountToolsTestCase(test_base.CoriolisBaseTestCase):
 
         self.assertEqual(result, ('/tmp/tmp_dir', '/dev/sdb1'))
 
+    @mock.patch.object(base.utils, 'run_xfs_repair')
     @mock.patch("time.sleep")
     @mock.patch.object(base.BaseSSHOSMountTools, '_exec_cmd')
     @mock.patch.object(base.BaseLinuxOSMountTools, '_get_vgs')
@@ -1270,6 +1271,7 @@ class BaseLinuxOSMountToolsTestCase(test_base.CoriolisBaseTestCase):
         mock_get_vgs,
         mock_exec_cmd,
         mock_sleep,
+        mock_run_xfs_repair,
     ):
         mock_get_volume_block_devices.return_value = ["/dev/sda", "/dev/sdb"]
         mock_find_and_mount_root.return_value = ("/tmp/tmp_dir", "/dev/sdb1")
@@ -1324,6 +1326,7 @@ class BaseLinuxOSMountToolsTestCase(test_base.CoriolisBaseTestCase):
         mock_check_mount_fstab_partitions.assert_called_once_with(
             "/tmp/tmp_dir", mountable_lvm_devs=['ext4']
         )
+        self.assertTrue(mock_run_xfs_repair.called)
 
         self.assertEqual(result, ('/tmp/tmp_dir', '/dev/sdb1'))
 
