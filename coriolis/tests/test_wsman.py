@@ -217,6 +217,14 @@ class WSManConnectionTestCase(test_base.CoriolisBaseTestCase):
         self.conn.exec_ps_command = mock.Mock()
         self.conn.download_file(self.url, self.remote_path)
         self.conn.exec_ps_command.assert_called_once()
+        command = self.conn.exec_ps_command.call_args[0][0]
+        self.assertIn(
+            "$httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("
+            f"'{wsman.DOWNLOAD_USER_AGENT}')",
+            command,
+        )
+        self.assertIn(f"$httpClient.GetStreamAsync('{self.url}')", command)
+        self.assertIn(self.remote_path, command)
 
     def test_download_file_exception(self):
         self.conn.exec_ps_command = mock.Mock()
