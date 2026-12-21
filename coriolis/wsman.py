@@ -17,6 +17,7 @@ AUTH_CERTIFICATE = "certificate"
 
 CODEPAGE_UTF8 = 65001
 DEFAULT_TIMEOUT = 3600
+DOWNLOAD_USER_AGENT = "Coriolis/1.0"
 
 LOG = logging.getLogger(__name__)
 
@@ -214,30 +215,31 @@ class WSManConnection(object):
         return ret_val == "True"
 
     def download_file(self, url, remote_path):
-        LOG.debug(
-            "Downloading: \"%(url)s\" to \"%(path)s\"",
-            {"url": url, "path": remote_path},
-        )
+        """Download a file from a URL onto the remote Windows host."""
+        LOG.debug(f'Downloading: "{url}" to "{remote_path}"')
         try:
             # Nano Server does not have Invoke-WebRequest and additionally
             # this is also faster
             self.exec_ps_command(
                 "[Net.ServicePointManager]::SecurityProtocol = "
                 "[Net.SecurityProtocolType]::Tls12;"
-                "if(!([System.Management.Automation.PSTypeName]'"
-                "System.Net.Http.HttpClient').Type) {$assembly = "
+                "if(!([System.Management.Automation.PSTypeName]"
+                "'System.Net.Http.HttpClient').Type) {$assembly = "
                 "[System.Reflection.Assembly]::LoadWithPartialName("
-                "'System.Net.Http')}; (new-object System.Net.Http.HttpClient)."
-                "GetStreamAsync('%(url)s').Result.CopyTo("
-                "(New-Object IO.FileStream '%(outfile)s', Create, Write, "
-                "None), 1MB)" % {"url": url, "outfile": remote_path},
+                "'System.Net.Http')}; "
+                "$httpClient = New-Object System.Net.Http.HttpClient; "
+                "$httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("
+                f"'{DOWNLOAD_USER_AGENT}'); "
+                f"$httpClient.GetStreamAsync('{url}').Result.CopyTo("
+                f"(New-Object IO.FileStream '{remote_path}', Create, Write, "
+                "None), 1MB)",
                 ignore_stdout=True,
             )
         except exception.CoriolisException as ex:
             LOG.trace(utils.get_exception_details())
             raise exception.CoriolisException(
-                "Failed to download file from URL: %s to path: %s. Please "
-                "check logs for more details." % (url, remote_path)
+                f"Failed to download file from URL: {url} to path: "
+                f"{remote_path}. Please check logs for more details."
             ) from ex
 
     def write_file(self, remote_path, content):
