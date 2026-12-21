@@ -1,9 +1,6 @@
 # Copyright 2016 Cloudbase Solutions Srl
 # All Rights Reserved.
 
-import re
-import uuid
-
 from oslo_log import log as logging
 
 from coriolis import constants, exception, utils, wsman
@@ -52,112 +49,6 @@ class WindowsMountTools(base.BaseOSMountTools):
             )
             pass
         return False
-
-    def _run_diskpart_script(self, script):
-        """Executes the given script with diskpart.exe.
-
-        Writes the given script data to a file and runs diskpart.exe,
-        returning the output.
-        """
-        tempdir = self._conn.exec_ps_command("$env:TEMP")
-
-        # NOTE: diskpart is interactive, so we must either pipe it its input
-        # or write a couple of one-line files and use `diskpart /s`
-        filepath = r"%s\%s.txt" % (tempdir, uuid.uuid4())
-        self._conn.write_file(filepath, bytes(script, 'utf-8'))
-
-        return self._conn.exec_ps_command("diskpart.exe /s '%s'" % filepath)
-
-    def _service_disks_with_status(
-        self,
-        status,
-        service_script_with_id_fmt,
-        skip_on_error=False,
-        logmsg_fmt="Operating on disk with index '%s'",
-        disk_ids_to_skip=None,
-    ):
-        """Executes given service script on detected disks.
-
-        Uses diskpart.exe to detect all disks with the given 'status', and
-        execute the given service script after formatting the disk ID in.
-        """
-        if disk_ids_to_skip is None:
-            disk_ids_to_skip = []
-        disk_list_script = "LIST DISK\r\nEXIT"
-
-        disk_entry_re = r"\s+Disk (%s)\s+%s\s+"
-        search_disk_entry_re = disk_entry_re % ("[0-9]+", status)
-        # NOTE: some disk operations performed on one disk may have an effect
-        # on others (ex: importing a Dynamic Disk which is part of a Dynamic
-        # Disk Group also imports the other ones), so we must take care to
-        # re-status before performing any operation on any disk => O(n**2)
-        disk_list = self._run_diskpart_script(disk_list_script)
-        servicable_disk_ids = [
-            m.group(1)
-            for m in [
-                re.match(search_disk_entry_re, d) for d in disk_list.split("\r\n")
-            ]
-            if m is not None
-        ]
-        LOG.debug(
-            "Servicing disks with status '%s' (%s) from disk list: %s",
-            status,
-            servicable_disk_ids,
-            disk_list,
-        )
-        for disk_id in servicable_disk_ids:
-            if disk_id in disk_ids_to_skip:
-                LOG.warn('Skipping disk with ID: %s', disk_id)
-                continue
-            curr_disk_entry_re = disk_entry_re % (disk_id, status)
-
-            disk_list = self._run_diskpart_script(disk_list_script)
-            for line in disk_list.split("\r\n"):
-                if re.match(curr_disk_entry_re, line):
-                    LOG.info(logmsg_fmt, disk_id)
-                    script = service_script_with_id_fmt % disk_id
-                    try:
-                        self._run_diskpart_script(script)
-                    except Exception as ex:
-                        if skip_on_error:
-                            LOG.warn(
-                                "Exception ocurred while servicing disk '%s' "
-                                "with status '%s'.Skipping running script '%s'"
-                                ". Error message: %s" % (disk_id, status, script, ex)
-                            )
-                        else:
-                            raise
-                    break
-
-    def _set_foreign_disks_rw_mode(self):
-        # NOTE: in case a Dynamic Disk (which will show up as 'Foreign' to
-        # the worker) is part of a Dynamic Disk group, ALL disks from that
-        # group must be R/W in order to import it (importing one will
-        # trigger the importing of all of them)
-        set_rw_foreign_disk_script_fmt = (
-            "SELECT DISK %s\r\nATTRIBUTES DISK CLEAR READONLY\r\nEXIT"
-        )
-        self._service_disks_with_status(
-            "Foreign",
-            set_rw_foreign_disk_script_fmt,
-            logmsg_fmt="Clearing R/O flag on foreign disk with ID '%s'.",
-        )
-
-    def _import_foreign_disks(self):
-        """Imports foreign disks.
-
-        Uses diskpart.exe to import all disks which are foreign to the
-        worker. Needed when servicing installations on Dynamic Disks.
-        """
-        # NOTE: foreign disks are not exposed via the APIs the PowerShell
-        # disk cmdlets use, thus any disk which is foreign is likely
-        # still RO, which is why we must change the RO attribute as well:
-        import_disk_script_fmt = "SELECT DISK %s\r\nIMPORT\r\nEXIT"
-        self._service_disks_with_status(
-            "Foreign",
-            import_disk_script_fmt,
-            logmsg_fmt="Importing foreign disk with ID '%s'.",
-        )
 
     def _bring_disks_online(self, disk_nums=None):
         if disk_nums is None:

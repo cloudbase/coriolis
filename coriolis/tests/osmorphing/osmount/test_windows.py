@@ -17,10 +17,6 @@ disknumber partitionnumber
          3               4"""
 
 
-class CoriolisTestException(Exception):
-    pass
-
-
 class WindowsMountToolsTestCase(test_base.CoriolisBaseTestCase):
     """Test suite for the WindowsMountTools class."""
 
@@ -35,8 +31,6 @@ class WindowsMountToolsTestCase(test_base.CoriolisBaseTestCase):
             "password": "random_password",
             "pkey": "random_pkey",
         }
-        self.status = "Online"
-        self.service_script_with_id_fmt = "SELECT DISK %s\r\nONLINE DISK"
         self.tools = windows.WindowsMountTools(
             self.conn_info,
             self.event_manager,
@@ -84,94 +78,6 @@ class WindowsMountToolsTestCase(test_base.CoriolisBaseTestCase):
         ):
             result = self.tools.check_os()
             self.assertFalse(result)
-
-    @mock.patch.object(windows.uuid, 'uuid4')
-    def test__run_diskpart_script(self, mock_uuid4):
-        script = "random_script"
-        self.tools._conn.exec_ps_command.return_value = "random_tempdir"
-
-        mocked_file_path = r"%s\%s.txt" % (
-            self.tools._conn.exec_ps_command.return_value,
-            mock_uuid4.return_value,
-        )
-
-        result = self.tools._run_diskpart_script(script)
-        self.assertEqual(result, 'random_tempdir')
-
-        self.tools._conn.write_file.assert_called_once_with(
-            mocked_file_path, b"random_script"
-        )
-
-        self.tools._conn.exec_ps_command.assert_has_calls(
-            [
-                mock.call("$env:TEMP"),
-                mock.call("diskpart.exe /s '%s'" % mocked_file_path),
-            ]
-        )
-
-    @mock.patch.object(windows.WindowsMountTools, '_run_diskpart_script')
-    def test__service_disks_with_status(self, mock_run_script):
-        disk_ids_to_skip = ["1", "2"]
-        mock_run_script.side_effect = [
-            "  Disk 0 Online\n  Disk 1 Online\n  Disk 2 Online\n",
-            "  Disk 0 Online\n  Disk 1 Online\n  Disk 2 Online\n",
-            Exception(),
-        ]
-
-        with self.assertLogs('coriolis.osmorphing.osmount.windows', level=logging.WARN):
-            self.tools._service_disks_with_status(
-                self.status,
-                self.service_script_with_id_fmt,
-                skip_on_error=True,
-                logmsg_fmt="Operating on disk with index '%s'",
-                disk_ids_to_skip=disk_ids_to_skip,
-            )
-
-    def test__service_disks_with_status_no_skip_ids(self):
-        result = self.tools._service_disks_with_status(
-            self.status, mock.sentinel.service_script_with_id_fmt
-        )
-        self.assertIsNone(result)
-
-    @mock.patch.object(windows.WindowsMountTools, '_run_diskpart_script')
-    def test__service_disks_with_status_disk_skipped(self, mock_run_script):
-        disk_ids_to_skip = ["0", "1", "2"]
-        mock_run_script.side_effect = [
-            "  Disk 0 Online\n  Disk 1 Online\n  Disk 2 Online\n",
-            "  Disk 0 Online\n  Disk 1 Online\n  Disk 2 Online\n",
-            CoriolisTestException(),
-        ]
-
-        with self.assertLogs('coriolis.osmorphing.osmount.windows', level=logging.WARN):
-            self.tools._service_disks_with_status(
-                self.status,
-                self.service_script_with_id_fmt,
-                skip_on_error=False,
-                logmsg_fmt="Operating on disk with index '%s'",
-                disk_ids_to_skip=disk_ids_to_skip,
-            )
-
-    @mock.patch.object(windows.WindowsMountTools, '_service_disks_with_status')
-    def test__set_foreign_disks_rw_mode(self, mock_service_disks_with_status):
-        result = self.tools._set_foreign_disks_rw_mode()
-        self.assertIsNone(result)
-
-        mock_service_disks_with_status.assert_called_once_with(
-            "Foreign",
-            "SELECT DISK %s\r\nATTRIBUTES DISK CLEAR READONLY\r\nEXIT",
-            logmsg_fmt="Clearing R/O flag on foreign disk with ID '%s'.",
-        )
-
-    @mock.patch.object(windows.WindowsMountTools, '_service_disks_with_status')
-    def test__import_foreign_disks(self, mock_service_disks_with_status):
-        result = self.tools._import_foreign_disks()
-        self.assertIsNone(result)
-
-        mock_service_disks_with_status.assert_called_once_with(
-            "Foreign",
-            "SELECT DISK %s\r\nIMPORT\r\nEXIT",
-            logmsg_fmt="Importing foreign disk with ID '%s'.",
-        )
 
     def test__bring_disks_online(self):
         self.tools._conn.exec_ps_command.return_value = "1\n2"
