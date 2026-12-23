@@ -87,7 +87,7 @@ INTERFACES_PATH_FORMAT = (
 STATIC_IP_SCRIPT_TEMPLATE = """
 $ErrorActionPreference = "Stop"
 
-function Get-InterfaceByMacAddress {
+function Get-InterfacesByMacAddress {
     [CmdletBinding()]
     Param(
         [Parameter(Mandatory=$true)]
@@ -95,7 +95,14 @@ function Get-InterfaceByMacAddress {
     )
 
     $win_formatted_mac_address = $mac_address.replace(':', '-').toUpper()
-    return (Get-NetAdapter | Where MacAddress -eq $win_formatted_mac_address)
+    $ipAdapters = (Get-NetAdapterBinding -ComponentID "ms_tcpip" -ErrorAction SilentlyContinue | Where-Object { $_.Enabled }).Name
+
+    # On Hyper-V hosts, the vEthernet adapter has the same MAC address as the NIC.
+    # TCP/IP is disabled on the NIC while it is connected to the Hyper-V switch.
+    # Otherwise, vEthernet has no network access, so the NIC is returned first.
+    return Get-NetAdapter |
+        Where-Object { $_.MacAddress -eq $win_formatted_mac_address } |
+        Sort-Object { $ipAdapters -notcontains $_.Name }, { -Not $_.HardwareInterface }
 }
 
 function Get-GatewayDestinationByFamily {
@@ -144,13 +151,20 @@ function Set-IPAddresses {
             continue
         }
 
+        # The registry may contain the same IP more than once, e.g. for a NIC and
+        # its vEthernet adapter, so only what is missing is added.
         foreach ($entry in $matched) {
+            if (Get-NetIPAddress -InterfaceIndex $interfaceObj.IfIndex -IPAddress $entry.IP -ErrorAction SilentlyContinue) {
+                continue
+            }
             New-NetIPAddress -InterfaceIndex $interfaceObj.IfIndex -IPAddress $entry.IP -PrefixLength $entry.Prefix
         }
 
         if ($gateway) {
             $destination = Get-GatewayDestinationByFamily $gateway
-            New-NetRoute -InterfaceIndex $interfaceObj.IfIndex -DestinationPrefix $destination -NextHop $gateway
+            if (-Not (Get-NetRoute -InterfaceIndex $interfaceObj.IfIndex -DestinationPrefix $destination -ErrorAction SilentlyContinue)) {
+                New-NetRoute -InterfaceIndex $interfaceObj.IfIndex -DestinationPrefix $destination -NextHop $gateway
+            }
         }
 
         if ($dnsServers) {
@@ -170,18 +184,18 @@ function Invoke-Main {
     )
 
     foreach ($nic in $nics_info) {
-        $interface = Get-InterfaceByMacAddress $nic.mac_address
-        if (-Not $interface) {
+        $interfaces = @(Get-InterfacesByMacAddress $nic.mac_address)
+        if (-Not $interfaces) {
             Write-Host "No interface found for MAC address: $($nic.mac_address)"
             continue
         }
 
-        # Removes existing IP, gateway and DNS configuration for the interface
-        Get-NetIPAddress -InterfaceIndex $interface.IfIndex -ErrorAction SilentlyContinue | Remove-NetIPAddress -Confirm:$false
-        Get-NetRoute -InterfaceIndex $interface.IfIndex -DestinationPrefix "::/0","0.0.0.0/0" -ErrorAction SilentlyContinue | Remove-NetRoute -Confirm:$false
-        Set-DnsClientServerAddress -InterfaceIndex $interface.IfIndex -ResetServerAddresses
+        # Removes existing IP, gateway and DNS configuration for the interfaces
+        Get-NetIPAddress -InterfaceIndex $interfaces.IfIndex -ErrorAction SilentlyContinue | Remove-NetIPAddress -Confirm:$false
+        Get-NetRoute -InterfaceIndex $interfaces.IfIndex -DestinationPrefix "::/0","0.0.0.0/0" -ErrorAction SilentlyContinue | Remove-NetRoute -Confirm:$false
+        Set-DnsClientServerAddress -InterfaceIndex $interfaces.IfIndex -ResetServerAddresses -ErrorAction SilentlyContinue
 
-        Set-IPAddresses $interface $nic.ip_addresses $ips_info
+        Set-IPAddresses $interfaces[0] $nic.ip_addresses $ips_info
     }
 }
 
