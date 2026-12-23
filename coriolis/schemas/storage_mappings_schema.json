@@ -16,6 +16,10 @@
           },
           "destination": {
             "type": "string"
+          },
+          "additional_provider_properties": {
+            "type": "object",
+            "description": "Optional provider-specific properties (e.g. disk bus) for all disks on this source storage backend. Supported keys and values are defined and validated by the destination provider. Disk mapping properties take precedence per key."
           }
         },
         "required": ["source", "destination"],
@@ -32,6 +36,10 @@
           },
           "destination": {
             "type": "string"
+          },
+          "additional_provider_properties": {
+            "type": "object",
+            "description": "Optional provider-specific properties (e.g. disk bus) for this disk. Supported keys and values are defined and validated by the destination provider. These take precedence per key over backend mapping properties."
           }
         },
         "required": ["disk_id", "destination"],

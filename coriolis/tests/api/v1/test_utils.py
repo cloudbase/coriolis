@@ -72,6 +72,43 @@ class UtilsTestCase(test_base.CoriolisBaseTestCase):
         )
 
     @mock.patch.object(schemas, 'validate_value')
+    def test_validate_network_map_supported_formats(self, mock_validate_value):
+        network_map = {
+            "legacy-net": "target-net",
+            "destination-net": {
+                "destination": "target-net-2",
+                "additional_provider_properties": {"nic_model": "virtio"},
+            },
+            "id-net": {
+                "id": "target-net-3",
+                "security_groups": ["sg-1"],
+            },
+        }
+
+        utils.validate_network_map(network_map)
+
+        mock_validate_value.assert_called_once_with(
+            network_map, schemas.CORIOLIS_NETWORK_MAP_SCHEMA
+        )
+
+    @mock.patch.object(schemas, 'validate_value')
+    def test_validate_network_map_invalid_mapping(self, mock_validate_value):
+        network_map = {"source-net": {"additional_provider_properties": {}}}
+
+        self.assertRaises(exc.HTTPBadRequest, utils.validate_network_map, network_map)
+
+    @mock.patch.object(schemas, 'validate_value')
+    def test_validate_network_map_invalid_properties_type(self, mock_validate_value):
+        network_map = {
+            "source-net": {
+                "destination": "target-net",
+                "additional_provider_properties": ["nic_model=virtio"],
+            }
+        }
+
+        self.assertRaises(exc.HTTPBadRequest, utils.validate_network_map, network_map)
+
+    @mock.patch.object(schemas, 'validate_value')
     def test_validate_storage_mappings(self, mock_validate_value):
         storage_mappings = "mock_storage_mappings"
 

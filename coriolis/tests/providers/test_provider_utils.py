@@ -282,6 +282,504 @@ class ProviderUtilsTestCase(test_base.CoriolisBaseTestCase):
             new_storage_mappings,
         )
 
+    def test_check_changed_storage_mappings_unchanged_properties(self):
+        volumes_info = [{'volume_id': '1'}]
+        old_storage_mappings = {
+            'backend_mappings': [
+                {
+                    'source': 'backend1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'disk_bus': 'scsi', 'a': 1},
+                }
+            ],
+            'disk_mappings': [
+                {
+                    'disk_id': '1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'disk_bus': 'sata'},
+                }
+            ],
+        }
+        # NOTE: same mappings, with different key ordering.
+        new_storage_mappings = {
+            'backend_mappings': [
+                {
+                    'additional_provider_properties': {'a': 1, 'disk_bus': 'scsi'},
+                    'destination': 'dest1',
+                    'source': 'backend1',
+                }
+            ],
+            'disk_mappings': [
+                {
+                    'additional_provider_properties': {'disk_bus': 'sata'},
+                    'destination': 'dest1',
+                    'disk_id': '1',
+                }
+            ],
+        }
+        self.assertIsNone(
+            provider_utils.check_changed_storage_mappings(
+                volumes_info, old_storage_mappings, new_storage_mappings
+            )
+        )
+
+    def test_check_changed_storage_mappings_empty_and_missing_properties(self):
+        volumes_info = [{'volume_id': '1'}]
+        old_storage_mappings = {
+            'backend_mappings': [{'source': 'backend1', 'destination': 'dest1'}],
+            'disk_mappings': [
+                {
+                    'disk_id': '1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {},
+                }
+            ],
+        }
+        new_storage_mappings = {
+            'backend_mappings': [
+                {
+                    'source': 'backend1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {},
+                }
+            ],
+            'disk_mappings': [{'disk_id': '1', 'destination': 'dest1'}],
+        }
+        self.assertIsNone(
+            provider_utils.check_changed_storage_mappings(
+                volumes_info, old_storage_mappings, new_storage_mappings
+            )
+        )
+
+    def test_check_changed_storage_mappings_properties_added(self):
+        volumes_info = [{'volume_id': '1'}]
+        old_storage_mappings = {
+            'disk_mappings': [{'disk_id': '1', 'destination': 'dest1'}],
+        }
+        new_storage_mappings = {
+            'disk_mappings': [
+                {
+                    'disk_id': '1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'disk_bus': 'sata'},
+                }
+            ],
+        }
+        self.assertRaises(
+            exception.CoriolisException,
+            provider_utils.check_changed_storage_mappings,
+            volumes_info,
+            old_storage_mappings,
+            new_storage_mappings,
+        )
+
+    def test_check_changed_storage_mappings_properties_modified(self):
+        volumes_info = [{'volume_id': '1'}]
+        old_storage_mappings = {
+            'backend_mappings': [
+                {
+                    'source': 'backend1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'disk_bus': 'sata'},
+                }
+            ],
+        }
+        new_storage_mappings = {
+            'backend_mappings': [
+                {
+                    'source': 'backend1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'disk_bus': 'scsi'},
+                }
+            ],
+        }
+        self.assertRaises(
+            exception.CoriolisException,
+            provider_utils.check_changed_storage_mappings,
+            volumes_info,
+            old_storage_mappings,
+            new_storage_mappings,
+        )
+
+    def test_check_changed_storage_mappings_properties_removed(self):
+        volumes_info = [{'volume_id': '1'}]
+        old_storage_mappings = {
+            'disk_mappings': [
+                {
+                    'disk_id': '1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'disk_bus': 'sata'},
+                }
+            ],
+        }
+        new_storage_mappings = {
+            'disk_mappings': [{'disk_id': '1', 'destination': 'dest1'}],
+        }
+        self.assertRaises(
+            exception.CoriolisException,
+            provider_utils.check_changed_storage_mappings,
+            volumes_info,
+            old_storage_mappings,
+            new_storage_mappings,
+        )
+
+    def test_get_storage_mapping_properties_for_disk_no_mappings(self):
+        disk_info = {'id': '1', 'storage_backend_identifier': 'backend1'}
+        self.assertEqual(
+            {}, provider_utils.get_storage_mapping_properties_for_disk(None, disk_info)
+        )
+        self.assertEqual(
+            {}, provider_utils.get_storage_mapping_properties_for_disk({}, disk_info)
+        )
+
+    def test_get_storage_mapping_properties_for_disk_legacy_mappings(self):
+        storage_mappings = {
+            'disk_mappings': [{'disk_id': '1', 'destination': 'dest1'}],
+            'backend_mappings': [{'source': 'backend1', 'destination': 'dest2'}],
+            'default': 'default_backend',
+        }
+        disk_info = {'id': '1', 'storage_backend_identifier': 'backend1'}
+
+        result = provider_utils.get_storage_mapping_properties_for_disk(
+            storage_mappings, disk_info
+        )
+
+        self.assertEqual({}, result)
+
+    def test_get_storage_mapping_properties_for_disk_backend_only(self):
+        storage_mappings = {
+            'backend_mappings': [
+                {
+                    'source': 'backend1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'disk_bus': 'scsi'},
+                }
+            ],
+        }
+        disk_info = {'id': '1', 'storage_backend_identifier': 'backend1'}
+
+        result = provider_utils.get_storage_mapping_properties_for_disk(
+            storage_mappings, disk_info
+        )
+
+        self.assertEqual({'disk_bus': 'scsi'}, result)
+
+    def test_get_storage_mapping_properties_for_disk_disk_only(self):
+        storage_mappings = {
+            'disk_mappings': [
+                {
+                    'disk_id': '1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'disk_bus': 'sata'},
+                }
+            ],
+        }
+        # NOTE: disk IDs may be ints in the export info.
+        disk_info = {'id': 1}
+
+        result = provider_utils.get_storage_mapping_properties_for_disk(
+            storage_mappings, disk_info
+        )
+
+        self.assertEqual({'disk_bus': 'sata'}, result)
+
+    def test_get_storage_mapping_properties_for_disk_merged_per_key(self):
+        storage_mappings = {
+            'backend_mappings': [
+                {
+                    'source': 'backend1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {
+                        'disk_bus': 'scsi',
+                        'backend_only': 'value',
+                    },
+                }
+            ],
+            'disk_mappings': [
+                {
+                    'disk_id': '1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {
+                        'disk_bus': 'sata',
+                        'disk_only': None,
+                    },
+                }
+            ],
+        }
+        disk_info = {'id': '1', 'storage_backend_identifier': 'backend1'}
+
+        result = provider_utils.get_storage_mapping_properties_for_disk(
+            storage_mappings, disk_info
+        )
+
+        self.assertEqual(
+            {'disk_bus': 'sata', 'backend_only': 'value', 'disk_only': None},
+            result,
+        )
+
+    def test_get_storage_mapping_properties_for_disk_keeps_falsy_values(self):
+        storage_mappings = {
+            'backend_mappings': [
+                {
+                    'source': 'backend1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'a': 'x', 'b': 'y'},
+                }
+            ],
+            'disk_mappings': [
+                {
+                    'disk_id': '1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'a': '', 'b': False},
+                }
+            ],
+        }
+        disk_info = {'id': '1', 'storage_backend_identifier': 'backend1'}
+
+        result = provider_utils.get_storage_mapping_properties_for_disk(
+            storage_mappings, disk_info
+        )
+
+        self.assertEqual({'a': '', 'b': False}, result)
+
+    def test_get_storage_mapping_properties_for_disk_no_backend_identifier(self):
+        storage_mappings = {
+            'backend_mappings': [
+                {
+                    'source': 'backend1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'disk_bus': 'scsi'},
+                }
+            ],
+        }
+        disk_info = {'id': '1'}
+
+        result = provider_utils.get_storage_mapping_properties_for_disk(
+            storage_mappings, disk_info
+        )
+
+        self.assertEqual({}, result)
+
+    def test_get_storage_mapping_properties_for_disk_last_duplicate_wins(self):
+        storage_mappings = {
+            'backend_mappings': [
+                {
+                    'source': 'backend1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'disk_bus': 'scsi'},
+                },
+                {
+                    'source': 'backend1',
+                    'destination': 'dest2',
+                    'additional_provider_properties': {'other': 'value'},
+                },
+            ],
+            'disk_mappings': [
+                {
+                    'disk_id': '1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'disk_bus': 'sata'},
+                },
+                # NOTE: the last entry has no properties, so it must not
+                # inherit those of the earlier duplicate.
+                {'disk_id': '1', 'destination': 'dest2'},
+            ],
+        }
+        disk_info = {'id': '1', 'storage_backend_identifier': 'backend1'}
+
+        result = provider_utils.get_storage_mapping_properties_for_disk(
+            storage_mappings, disk_info
+        )
+
+        self.assertEqual({'other': 'value'}, result)
+
+    def test_get_storage_mapping_properties_for_disk_empty_last_destination(self):
+        storage_mappings = {
+            'backend_mappings': [
+                {
+                    'source': 'backend1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'disk_bus': 'scsi'},
+                },
+                {
+                    'source': 'backend1',
+                    'destination': '',
+                    'additional_provider_properties': {'disk_bus': 'usb'},
+                },
+            ],
+            'disk_mappings': [
+                {
+                    'disk_id': '1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'disk_bus': 'sata'},
+                },
+                {
+                    'disk_id': '1',
+                    'destination': '',
+                    'additional_provider_properties': {'disk_bus': 'virtio'},
+                },
+            ],
+            'default': 'default_backend',
+        }
+        disk_info = {'id': '1', 'storage_backend_identifier': 'backend1'}
+
+        result = provider_utils.get_storage_mapping_properties_for_disk(
+            storage_mappings, disk_info
+        )
+
+        # NOTE: the destination resolution falls back to the default backend,
+        # so no properties of the (losing) mappings must apply.
+        self.assertEqual(
+            'default_backend',
+            provider_utils.get_storage_mapping_for_disk(
+                storage_mappings,
+                disk_info,
+                [{'name': 'default_backend'}],
+                error_on_backend_not_found=False,
+            ),
+        )
+        self.assertEqual({}, result)
+
+    def test_get_storage_mapping_properties_for_disk_empty_disk_destination(self):
+        storage_mappings = {
+            'backend_mappings': [
+                {
+                    'source': 'backend1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': {'disk_bus': 'scsi'},
+                }
+            ],
+            'disk_mappings': [
+                {
+                    'disk_id': '1',
+                    'destination': '',
+                    'additional_provider_properties': {'disk_bus': 'sata'},
+                }
+            ],
+        }
+        disk_info = {'id': '1', 'storage_backend_identifier': 'backend1'}
+
+        result = provider_utils.get_storage_mapping_properties_for_disk(
+            storage_mappings, disk_info
+        )
+
+        self.assertEqual({'disk_bus': 'scsi'}, result)
+
+    def test_get_storage_mapping_properties_for_disk_invalid_properties(self):
+        storage_mappings = {
+            'disk_mappings': [
+                {
+                    'disk_id': '1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': ['sata'],
+                }
+            ],
+        }
+        disk_info = {'id': '1'}
+
+        self.assertRaises(
+            exception.InvalidInput,
+            provider_utils.get_storage_mapping_properties_for_disk,
+            storage_mappings,
+            disk_info,
+        )
+
+    def test_get_storage_mapping_properties_for_disk_does_not_mutate(self):
+        disk_properties = {'disk_bus': 'sata'}
+        storage_mappings = {
+            'disk_mappings': [
+                {
+                    'disk_id': '1',
+                    'destination': 'dest1',
+                    'additional_provider_properties': disk_properties,
+                }
+            ],
+        }
+        disk_info = {'id': '1'}
+
+        result = provider_utils.get_storage_mapping_properties_for_disk(
+            storage_mappings, disk_info
+        )
+        result['disk_bus'] = 'scsi'
+
+        self.assertEqual({'disk_bus': 'sata'}, disk_properties)
+
+    def test_get_network_mapping_none(self):
+        self.assertEqual((None, {}), provider_utils.get_network_mapping(None))
+
+    def test_get_network_mapping_string(self):
+        self.assertEqual(
+            ('target-net', {}), provider_utils.get_network_mapping('target-net')
+        )
+
+    def test_get_network_mapping_destination_object(self):
+        mapping = {
+            'destination': 'target-net',
+            'additional_provider_properties': {'nic_model': 'virtio'},
+        }
+
+        destination, properties = provider_utils.get_network_mapping(mapping)
+
+        self.assertEqual('target-net', destination)
+        self.assertEqual({'nic_model': 'virtio'}, properties)
+        # NOTE: the returned properties must be a copy.
+        properties['nic_model'] = 'e1000'
+        self.assertEqual(
+            {'nic_model': 'virtio'}, mapping['additional_provider_properties']
+        )
+
+    def test_get_network_mapping_destination_without_properties(self):
+        self.assertEqual(
+            ('target-net', {}),
+            provider_utils.get_network_mapping({'destination': 'target-net'}),
+        )
+
+    def test_get_network_mapping_legacy_id_object(self):
+        mapping = {'id': 'subnet-id', 'security_groups': ['sg1']}
+
+        self.assertEqual(('subnet-id', {}), provider_utils.get_network_mapping(mapping))
+
+    def test_get_network_mapping_destination_takes_precedence_over_id(self):
+        mapping = {'destination': 'target-net', 'id': 'other-net'}
+
+        self.assertEqual(
+            ('target-net', {}), provider_utils.get_network_mapping(mapping)
+        )
+
+    def test_get_network_mapping_invalid_type(self):
+        for mapping in (['target-net'], 123, True):
+            self.assertRaises(
+                exception.InvalidInput,
+                provider_utils.get_network_mapping,
+                mapping,
+            )
+
+    def test_get_network_mapping_invalid_destination(self):
+        for mapping in (
+            {},
+            {'additional_provider_properties': {'nic_model': 'virtio'}},
+            {'destination': ''},
+            {'destination': 123},
+            {'id': None},
+        ):
+            self.assertRaises(
+                exception.InvalidInput,
+                provider_utils.get_network_mapping,
+                mapping,
+            )
+
+    def test_get_network_mapping_invalid_properties(self):
+        mapping = {
+            'destination': 'target-net',
+            'additional_provider_properties': 'nic_model=virtio',
+        }
+
+        self.assertRaises(
+            exception.InvalidInput,
+            provider_utils.get_network_mapping,
+            mapping,
+        )
+
     @mock.patch.object(utils, "connect_ssh")
     @mock.patch.object(utils, "exec_ssh_cmd")
     @mock.patch("time.sleep")
