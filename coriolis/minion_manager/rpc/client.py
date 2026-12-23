@@ -85,9 +85,12 @@ class MinionManagerClient(rpc.BaseRPCClient):
             ctxt, 'validate_minion_pool_selections_for_action', action=action
         )
 
-    def allocate_minion_machines_for_transfer(self, ctxt, transfer):
+    def allocate_minion_machines_for_transfer(self, ctxt, transfer, execution_id=None):
         return self._cast(
-            ctxt, 'allocate_minion_machines_for_transfer', transfer=transfer
+            ctxt,
+            'allocate_minion_machines_for_transfer',
+            transfer=transfer,
+            execution_id=execution_id,
         )
 
     def allocate_minion_machines_for_deployment(
@@ -110,9 +113,14 @@ class MinionManagerClient(rpc.BaseRPCClient):
             ctxt, 'deallocate_minion_machine', minion_machine_id=minion_machine_id
         )
 
-    def deallocate_minion_machines_for_action(self, ctxt, action_id):
+    def deallocate_minion_machines_for_action(
+        self, ctxt, action_id, minion_machine_ids=None
+    ):
         return self._cast(
-            ctxt, 'deallocate_minion_machines_for_action', action_id=action_id
+            ctxt,
+            'deallocate_minion_machines_for_action',
+            action_id=action_id,
+            minion_machine_ids=minion_machine_ids,
         )
 
     def create_minion_pool(

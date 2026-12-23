@@ -118,7 +118,7 @@ class MinionManagerClientTestCase(test_base.CoriolisRPCClientTestCase):
         self._test(self.client.validate_minion_pool_selections_for_action, args)
 
     def test_allocate_minion_machines_for_transfer(self):
-        args = {"transfer": "test_transfer"}
+        args = {"transfer": "test_transfer", "execution_id": "test_execution_id"}
         self._test(
             self.client.allocate_minion_machines_for_transfer,
             args,
@@ -148,7 +148,7 @@ class MinionManagerClientTestCase(test_base.CoriolisRPCClientTestCase):
         )
 
     def test_deallocate_minion_machines_for_action(self):
-        args = {"action_id": "test_id"}
+        args = {"action_id": "test_id", "minion_machine_ids": ["m1"]}
         self._test(
             self.client.deallocate_minion_machines_for_action,
             args,

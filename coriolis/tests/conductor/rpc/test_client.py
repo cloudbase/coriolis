@@ -400,6 +400,7 @@ class ConductorClientTestCase(test_base.CoriolisRPCClientTestCase):
         args = {
             "transfer_id": "mock_transfer_id",
             "minion_machine_allocations": "mock_minion_machine_allocations",
+            "execution_id": "mock_execution_id",
         }
         self._test(self.client.confirm_transfer_minions_allocation, args)
 
@@ -407,6 +408,7 @@ class ConductorClientTestCase(test_base.CoriolisRPCClientTestCase):
         args = {
             "transfer_id": "mock_transfer_id",
             "minion_allocation_error_details": "mock_minion_allocation_error_details",
+            "execution_id": "mock_execution_id",
         }
         self._test(self.client.report_transfer_minions_allocation_error, args)
 

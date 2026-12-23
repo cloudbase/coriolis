@@ -6,10 +6,12 @@ import uuid
 from unittest import mock
 
 import ddt
+from taskflow.patterns import linear_flow
 
 from coriolis import constants, exception
 from coriolis.db import api as db_api
 from coriolis.minion_manager.rpc import server
+from coriolis.minion_manager.rpc import tasks as minion_mgr_tasks
 from coriolis.tests import test_base, testutils
 
 
@@ -357,3 +359,194 @@ class MinionManagerServerEndpointTestCase(test_base.CoriolisBaseTestCase):
         mock_conductor_client.get_available_providers.assert_called_once_with(
             mock.sentinel.context
         )
+
+    @ddt.data(
+        (
+            "allocate_minion_machines_for_transfer",
+            "report_transfer_minions_allocation_error",
+            {"execution_id": "e1"},
+        ),
+        (
+            "allocate_minion_machines_for_deployment",
+            "report_deployment_minions_allocation_error",
+            {},
+        ),
+    )
+    @ddt.unpack
+    @mock.patch.object(
+        server.MinionManagerServerEndpoint, "deallocate_minion_machines_for_action"
+    )
+    @mock.patch.object(
+        server.MinionManagerServerEndpoint,
+        "_cleanup_machines_with_statuses_for_action",
+    )
+    @mock.patch.object(
+        server.MinionManagerServerEndpoint,
+        "_run_machine_allocation_subflow_for_action",
+    )
+    def test_allocate_minion_machines_failure_releases_its_machines(
+        self,
+        allocate_method_name,
+        report_method_name,
+        kwargs,
+        mock_run_allocation_subflow,
+        mock_cleanup_machines,
+        mock_deallocate,
+    ):
+        self.server._conductor_client_instance = mock.Mock()
+
+        def _run_allocation_subflow(*args, allocated_machine_ids=None, **kwargs):
+            allocated_machine_ids.update(["m2", "m1"])
+            raise exception.CoriolisException("err")
+
+        mock_run_allocation_subflow.side_effect = _run_allocation_subflow
+
+        self.assertRaises(
+            exception.CoriolisException,
+            getattr(self.server, allocate_method_name),
+            mock.sentinel.context,
+            {"id": "action1"},
+            **kwargs,
+        )
+
+        # NOTE: only the machines of this allocation get released, as the other
+        # machines of the action may be allocated for its other executions:
+        mock_cleanup_machines.assert_called_once_with(
+            mock.sentinel.context,
+            "action1",
+            [constants.MINION_MACHINE_STATUS_UNINITIALIZED],
+            minion_machine_ids=["m1", "m2"],
+        )
+        mock_deallocate.assert_called_once_with(
+            mock.sentinel.context, "action1", minion_machine_ids=["m1", "m2"]
+        )
+        getattr(
+            self.server._conductor_client_instance, report_method_name
+        ).assert_called_once_with(mock.sentinel.context, "action1", "err", **kwargs)
+
+    @mock.patch.object(server.MinionManagerServerEndpoint, "_taskflow_runner")
+    @mock.patch.object(
+        server.MinionManagerServerEndpoint,
+        "_make_minion_machine_allocation_subflow_for_action",
+    )
+    @mock.patch.object(
+        server.MinionManagerServerEndpoint, "_get_pool_initial_taskflow_store_base"
+    )
+    @mock.patch.object(server.MinionManagerServerEndpoint, "_get_minion_pool")
+    @mock.patch.object(server.minion_manager_utils, "get_minion_pool_lock")
+    def test__run_machine_allocation_subflow_for_action_machine_ids(
+        self,
+        mock_get_minion_pool_lock,
+        mock_get_minion_pool,
+        mock_get_store,
+        mock_make_subflow,
+        mock_taskflow_runner,
+    ):
+        self.server._conductor_client_instance = mock.Mock()
+        mock_get_minion_pool.return_value.status = (
+            constants.MINION_POOL_STATUS_ALLOCATED
+        )
+        mock_make_subflow.return_value = {
+            "flow": linear_flow.Flow("machines"),
+            "action_instance_minion_allocation_mappings": {"i1": "m2", "i2": "m1"},
+        }
+        action = {
+            "id": "action1",
+            "instances": ["i1", "i2"],
+            "origin_minion_pool_id": None,
+            "destination_minion_pool_id": "pool1",
+            "instance_osmorphing_minion_pool_mappings": {},
+        }
+        allocated_machine_ids = set()
+
+        flow = self.server._run_machine_allocation_subflow_for_action(
+            mock.sentinel.context,
+            action,
+            constants.TRANSFER_ACTION_TYPE_TRANSFER,
+            include_osmorphing_minions=False,
+            allocated_machine_ids=allocated_machine_ids,
+            execution_id="e1",
+        )
+
+        self.assertEqual({"m1", "m2"}, allocated_machine_ids)
+        # NOTE: a failed allocation only releases its own machines:
+        report_task, _, confirm_task = list(flow)
+        self.assertIsInstance(
+            report_task, minion_mgr_tasks.ReportMinionAllocationFailureForReplicaTask
+        )
+        self.assertEqual(["m1", "m2"], report_task._minion_machine_ids)
+        # NOTE: the allocation is only accepted for the execution awaiting it:
+        self.assertIsInstance(
+            confirm_task, minion_mgr_tasks.ConfirmMinionAllocationForReplicaTask
+        )
+        self.assertEqual("e1", report_task._execution_id)
+        self.assertEqual("e1", confirm_task._execution_id)
+        mock_taskflow_runner.run_flow_in_background.assert_called_once_with(
+            flow, store={"context": mock.sentinel.context}
+        )
+
+    @mock.patch.object(server.minion_manager_utils, "get_minion_pool_lock")
+    @mock.patch.object(db_api, "set_minion_machines_allocation_statuses")
+    @mock.patch.object(db_api, "delete_minion_machine")
+    @mock.patch.object(db_api, "get_minion_machines")
+    def test_deallocate_minion_machines_for_action_of_allocation(
+        self,
+        mock_get_minion_machines,
+        mock_delete_minion_machine,
+        mock_set_allocation_statuses,
+        mock_get_minion_pool_lock,
+    ):
+        mock_get_minion_machines.return_value = [
+            mock.Mock(id=machine_id, pool_id="pool1", allocation_status=status)
+            for machine_id, status in [
+                ("m1", constants.MINION_MACHINE_STATUS_UNINITIALIZED),
+                ("m2", constants.MINION_MACHINE_STATUS_UNINITIALIZED),
+                ("m3", constants.MINION_MACHINE_STATUS_IN_USE),
+                ("m4", constants.MINION_MACHINE_STATUS_IN_USE),
+            ]
+        ]
+
+        # NOTE: e.g. the other machines are allocated for another execution:
+        self.server.deallocate_minion_machines_for_action(
+            mock.sentinel.context, "action1", minion_machine_ids=["m1", "m3"]
+        )
+
+        mock_get_minion_machines.assert_called_once_with(
+            mock.sentinel.context, allocated_action_id="action1"
+        )
+        mock_delete_minion_machine.assert_called_once_with(mock.sentinel.context, "m1")
+        mock_set_allocation_statuses.assert_called_once_with(
+            mock.sentinel.context,
+            ["m3"],
+            None,
+            constants.MINION_MACHINE_STATUS_AVAILABLE,
+            refresh_allocation_time=False,
+        )
+
+    @mock.patch.object(server.minion_manager_utils, "get_minion_pool_lock")
+    @mock.patch.object(db_api, "delete_minion_machine")
+    @mock.patch.object(db_api, "get_minion_machines")
+    def test__cleanup_machines_with_statuses_for_action_of_allocation(
+        self,
+        mock_get_minion_machines,
+        mock_delete_minion_machine,
+        mock_get_minion_pool_lock,
+    ):
+        mock_get_minion_machines.return_value = [
+            mock.Mock(
+                id=machine_id,
+                pool_id="pool1",
+                allocation_status=constants.MINION_MACHINE_STATUS_UNINITIALIZED,
+            )
+            for machine_id in ("m1", "m2")
+        ]
+
+        # NOTE: e.g. the other machine is being created for another execution:
+        self.server._cleanup_machines_with_statuses_for_action(
+            mock.sentinel.context,
+            "action1",
+            [constants.MINION_MACHINE_STATUS_UNINITIALIZED],
+            minion_machine_ids=["m2"],
+        )
+
+        mock_delete_minion_machine.assert_called_once_with(mock.sentinel.context, "m2")
