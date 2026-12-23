@@ -6,20 +6,20 @@ import itertools
 from oslo_log import log as logging
 
 from coriolis import constants, exception
-from coriolis.osmorphing.osmount import redhat, suse, ubuntu, windows
+from coriolis.osmorphing.osmount import base, redhat, suse, ubuntu, windows
 
 LOG = logging.getLogger(__name__)
 
 
 def get_os_mount_tools(
-    os_type,
-    connection_info,
+    os_type: str,
+    connection_info: dict,
     event_manager,
-    ignore_devices,
+    ignore_devices: list[str],
     operation_timeout,
-    osmorphing_info=None,
-):
-    os_mount_tools = {
+    osmorphing_info: dict | None = None,
+) -> base.BaseOSMountTools:
+    os_mount_tools: dict[str, list[type[base.BaseOSMountTools]]] = {
         constants.OS_TYPE_LINUX: [
             ubuntu.UbuntuOSMountTools,
             redhat.RedHatOSMountTools,
@@ -31,7 +31,9 @@ def get_os_mount_tools(
     if os_type and os_type not in os_mount_tools:
         raise exception.CoriolisException("Unsupported OS type: %s" % os_type)
 
-    for cls in os_mount_tools.get(os_type, itertools.chain(*os_mount_tools.values())):
+    for cls in os_mount_tools.get(
+        os_type, list(itertools.chain(*os_mount_tools.values()))
+    ):
         tools = cls(
             connection_info,
             event_manager,
