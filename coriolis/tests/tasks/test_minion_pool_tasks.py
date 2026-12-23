@@ -511,6 +511,34 @@ class AttachVolumesToOSMorphingMinionTaskTestCase(test_base.CoriolisBaseTestCase
         )
         self.assertEqual([{"id": "vol1"}], result)
 
+    @mock.patch.object(mp_tasks.LOG, "warning")
+    def test__get_volumes_info_warns_for_clones_without_volumes(self, mock_warning):
+        task_info = {
+            "instance_deployment_info": {"clone_disks": True},
+            "volumes_info": [{"id": "original"}],
+        }
+
+        result = mp_tasks.AttachVolumesToOSMorphingMinionTask._get_volumes_info_from_task_info(
+            task_info
+        )
+
+        self.assertEqual([{"id": "original"}], result)
+        mock_warning.assert_called_once()
+
+    @mock.patch.object(mp_tasks.LOG, "warning")
+    def test__get_volumes_info_no_warning_without_clones(self, mock_warning):
+        task_info = {
+            "instance_deployment_info": {"clone_disks": False},
+            "volumes_info": [{"id": "original"}],
+        }
+
+        result = mp_tasks.AttachVolumesToOSMorphingMinionTask._get_volumes_info_from_task_info(
+            task_info
+        )
+
+        self.assertEqual([{"id": "original"}], result)
+        mock_warning.assert_not_called()
+
     def test_get_required_task_info_properties(self):
         mock_super_call = mock.MagicMock(return_value=["field1", "field2"])
         with mock.patch.object(
