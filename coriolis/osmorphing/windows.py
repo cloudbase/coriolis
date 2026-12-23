@@ -298,7 +298,7 @@ class BaseWindowsMorphingTools(base.BaseOSMorphingTools):
                     "/forceunsigned",
                 ],
             )
-        except Exception as ex:
+        except Exception:
             dism_log_path = "%s\\Windows\\Logs\\DISM\\dism.log" % (
                 self._get_worker_os_drive_path()
             )
@@ -314,7 +314,10 @@ class BaseWindowsMorphingTools(base.BaseOSMorphingTools):
                     dism_log_contents,
                 )
             else:
-                LOG.warn("Could not find DISM error logs for failure:'%s'", str(ex))
+                LOG.warning(
+                    "Could not find DISM error logs for failure: %s",
+                    utils.get_exception_details(),
+                )
             raise
 
     def _mount_disk_image(self, path):
@@ -349,7 +352,7 @@ class BaseWindowsMorphingTools(base.BaseOSMorphingTools):
             LOG.info("Destination folder %s already exists" % destination)
             if overwrite:
                 if destination.endswith(":\\") or ":\\Windows" in destination:
-                    LOG.warn(
+                    LOG.warning(
                         "Not removing target directory, as it is either the "
                         "root directory or is within the Windows directory"
                     )
@@ -981,10 +984,11 @@ class BaseWindowsMorphingTools(base.BaseOSMorphingTools):
         try:
             self._grant_permissions(file_repo_path, user)
             permissions_granted = True
-        except Exception as err:
+        except exception.CommandFailed:
             LOG.warning(
                 f"Failed to grant permissions on '{file_repo_path}' for "
-                f"'{user}'. Continuing with driver installation: {err}"
+                f"'{user}'. Continuing with driver installation: "
+                f"{utils.get_exception_details()}"
             )
         try:
             for driver_path in driver_paths:

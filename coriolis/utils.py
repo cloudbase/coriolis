@@ -258,7 +258,7 @@ def ignore_exceptions(func):
         try:
             return func(*args, **kwargs)
         except Exception:
-            LOG.warn("Ignoring exception:\n%s", get_exception_details())
+            LOG.warning("Ignoring exception:\n%s", get_exception_details())
 
     return _ignore_exceptions
 
@@ -299,7 +299,7 @@ def retry_on_error(
 
                     i += 1
                     if i < max_attempts:
-                        LOG.warn(
+                        LOG.warning(
                             "Exception occurred, retrying (%d/%d):\n%s",
                             i,
                             max_attempts,
@@ -475,7 +475,7 @@ def _exec_ssh_cmd(ssh, cmd, environment=None, get_pty=False, timeout=None):
     try:
         remote_str = "%s:%s" % ssh.get_transport().sock.getpeername()
     except (ValueError, AttributeError, TypeError):
-        LOG.warn(
+        LOG.warning(
             "Failed to determine connection string for SSH connection: %s",
             get_exception_details(),
         )
@@ -570,7 +570,7 @@ def check_fs(ssh, fs_type, dev_path):
         )
         LOG.debug("File system checked:\n%s", out)
     except Exception:
-        LOG.warn(
+        LOG.warning(
             "Checking file system returned an error:\n%s" % (get_exception_details())
         )
         raise
@@ -589,8 +589,11 @@ def run_xfs_repair(ssh, dev_path):
         LOG.debug("umounting returned: %s" % umount_out)
         out = exec_ssh_cmd(ssh, "sudo xfs_repair %s" % dev_path, get_pty=False)
         LOG.debug("File system repaired:\n%s", out)
-    except Exception as ex:
-        LOG.warn("xfs_repair returned an error:\n%s", str(ex))
+    except exception.CommandFailed:
+        LOG.warning(
+            "xfs_repair returned an error:\n%s",
+            get_exception_details(),
+        )
 
 
 def _check_port_open(host, port):
@@ -1001,8 +1004,8 @@ def _write_systemd(ssh, cmdline, svcname, run_as=None, start=True):
         cmd = "sudo restorecon -v %s" % serviceFilePath
         try:
             exec_ssh_cmd(ssh, cmd, get_pty=False)
-        except exception.CoriolisException:
-            LOG.warn(
+        except exception.CommandFailed:
+            LOG.warning(
                 "Could not relabel service '%s'. SELinux might not be "
                 "installed. Error was: %s",
                 svcname,

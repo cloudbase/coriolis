@@ -17,10 +17,6 @@ disknumber partitionnumber
          3               4"""
 
 
-class CoriolisTestException(Exception):
-    pass
-
-
 class WindowsMountToolsTestCase(test_base.CoriolisBaseTestCase):
     """Test suite for the WindowsMountTools class."""
 
@@ -35,8 +31,6 @@ class WindowsMountToolsTestCase(test_base.CoriolisBaseTestCase):
             "password": "random_password",
             "pkey": "random_pkey",
         }
-        self.status = "Online"
-        self.service_script_with_id_fmt = "SELECT DISK %s\r\nONLINE DISK"
         self.tools = windows.WindowsMountTools(
             self.conn_info,
             self.event_manager,
@@ -75,9 +69,7 @@ class WindowsMountToolsTestCase(test_base.CoriolisBaseTestCase):
         self.assertRaises(windows.exception.NotAuthorized, self.tools.check_os)
 
     def test_check_os_with_exception(self):
-        self.tools._conn.exec_ps_command.side_effect = (
-            windows.exception.CoriolisException
-        )
+        self.tools._conn.exec_ps_command.side_effect = exception.CommandFailed
 
         with self.assertLogs(
             'coriolis.osmorphing.osmount.windows', level=logging.DEBUG
@@ -85,92 +77,13 @@ class WindowsMountToolsTestCase(test_base.CoriolisBaseTestCase):
             result = self.tools.check_os()
             self.assertFalse(result)
 
-    @mock.patch.object(windows.uuid, 'uuid4')
-    def test__run_diskpart_script(self, mock_uuid4):
-        script = "random_script"
-        self.tools._conn.exec_ps_command.return_value = "random_tempdir"
-
-        mocked_file_path = r"%s\%s.txt" % (
-            self.tools._conn.exec_ps_command.return_value,
-            mock_uuid4.return_value,
+    def test_check_os_timeout_propagates(self):
+        self.tools._conn.exec_ps_command.side_effect = (
+            exception.OSMorphingWinRMOperationTimeout(cmd="test", timeout=10)
         )
 
-        result = self.tools._run_diskpart_script(script)
-        self.assertEqual(result, 'random_tempdir')
-
-        self.tools._conn.write_file.assert_called_once_with(
-            mocked_file_path, b"random_script"
-        )
-
-        self.tools._conn.exec_ps_command.assert_has_calls(
-            [
-                mock.call("$env:TEMP"),
-                mock.call("diskpart.exe /s '%s'" % mocked_file_path),
-            ]
-        )
-
-    @mock.patch.object(windows.WindowsMountTools, '_run_diskpart_script')
-    def test__service_disks_with_status(self, mock_run_script):
-        disk_ids_to_skip = ["1", "2"]
-        mock_run_script.side_effect = [
-            "  Disk 0 Online\n  Disk 1 Online\n  Disk 2 Online\n",
-            "  Disk 0 Online\n  Disk 1 Online\n  Disk 2 Online\n",
-            Exception(),
-        ]
-
-        with self.assertLogs('coriolis.osmorphing.osmount.windows', level=logging.WARN):
-            self.tools._service_disks_with_status(
-                self.status,
-                self.service_script_with_id_fmt,
-                skip_on_error=True,
-                logmsg_fmt="Operating on disk with index '%s'",
-                disk_ids_to_skip=disk_ids_to_skip,
-            )
-
-    def test__service_disks_with_status_no_skip_ids(self):
-        result = self.tools._service_disks_with_status(
-            self.status, mock.sentinel.service_script_with_id_fmt
-        )
-        self.assertIsNone(result)
-
-    @mock.patch.object(windows.WindowsMountTools, '_run_diskpart_script')
-    def test__service_disks_with_status_disk_skipped(self, mock_run_script):
-        disk_ids_to_skip = ["0", "1", "2"]
-        mock_run_script.side_effect = [
-            "  Disk 0 Online\n  Disk 1 Online\n  Disk 2 Online\n",
-            "  Disk 0 Online\n  Disk 1 Online\n  Disk 2 Online\n",
-            CoriolisTestException(),
-        ]
-
-        with self.assertLogs('coriolis.osmorphing.osmount.windows', level=logging.WARN):
-            self.tools._service_disks_with_status(
-                self.status,
-                self.service_script_with_id_fmt,
-                skip_on_error=False,
-                logmsg_fmt="Operating on disk with index '%s'",
-                disk_ids_to_skip=disk_ids_to_skip,
-            )
-
-    @mock.patch.object(windows.WindowsMountTools, '_service_disks_with_status')
-    def test__set_foreign_disks_rw_mode(self, mock_service_disks_with_status):
-        result = self.tools._set_foreign_disks_rw_mode()
-        self.assertIsNone(result)
-
-        mock_service_disks_with_status.assert_called_once_with(
-            "Foreign",
-            "SELECT DISK %s\r\nATTRIBUTES DISK CLEAR READONLY\r\nEXIT",
-            logmsg_fmt="Clearing R/O flag on foreign disk with ID '%s'.",
-        )
-
-    @mock.patch.object(windows.WindowsMountTools, '_service_disks_with_status')
-    def test__import_foreign_disks(self, mock_service_disks_with_status):
-        result = self.tools._import_foreign_disks()
-        self.assertIsNone(result)
-
-        mock_service_disks_with_status.assert_called_once_with(
-            "Foreign",
-            "SELECT DISK %s\r\nIMPORT\r\nEXIT",
-            logmsg_fmt="Importing foreign disk with ID '%s'.",
+        self.assertRaises(
+            exception.OSMorphingWinRMOperationTimeout, self.tools.check_os
         )
 
     def test__bring_disks_online(self):
@@ -192,12 +105,23 @@ class WindowsMountToolsTestCase(test_base.CoriolisBaseTestCase):
         self.tools._conn.exec_ps_command.side_effect = [
             "1\n2",
             None,
-            windows.exception.CoriolisException,
+            exception.CommandFailed,
         ]
         with self.assertLogs(
             'coriolis.osmorphing.osmount.windows', level=logging.WARNING
         ):
             self.tools._bring_disks_online()
+
+    def test__bring_disks_online_timeout_propagates(self):
+        self.tools._conn.exec_ps_command.side_effect = [
+            "1\n2",
+            exception.OSMorphingWinRMOperationTimeout(cmd="test", timeout=10),
+        ]
+
+        self.assertRaises(
+            exception.OSMorphingWinRMOperationTimeout,
+            self.tools._bring_disks_online,
+        )
 
     def test__bring_disks_online_disk_nums(self):
         result = self.tools._bring_disks_online(disk_nums=['1', 2])
@@ -229,12 +153,23 @@ class WindowsMountToolsTestCase(test_base.CoriolisBaseTestCase):
         self.tools._conn.exec_ps_command.side_effect = [
             "1\n2",
             None,
-            windows.exception.CoriolisException,
+            exception.CommandFailed,
         ]
         with self.assertLogs(
             'coriolis.osmorphing.osmount.windows', level=logging.WARNING
         ):
             self.tools._set_basic_disks_rw_mode()
+
+    def test__set_basic_disks_rw_mode_timeout_propagates(self):
+        self.tools._conn.exec_ps_command.side_effect = [
+            "1\n2",
+            exception.OSMorphingWinRMOperationTimeout(cmd="test", timeout=10),
+        ]
+
+        self.assertRaises(
+            exception.OSMorphingWinRMOperationTimeout,
+            self.tools._set_basic_disks_rw_mode,
+        )
 
     def test__get_system_drive(self):
         result = self.tools._get_system_drive()
@@ -279,7 +214,7 @@ class WindowsMountToolsTestCase(test_base.CoriolisBaseTestCase):
         self.tools._conn.exec_ps_command.side_effect = [
             "1\n2\n3",
             None,
-            windows.exception.CoriolisException,
+            exception.CommandFailed,
             None,
         ]
 
@@ -287,6 +222,17 @@ class WindowsMountToolsTestCase(test_base.CoriolisBaseTestCase):
             'coriolis.osmorphing.osmount.windows', level=logging.WARNING
         ):
             self.tools._bring_nonboot_disks_offline()
+
+    def test__bring_nonboot_disks_offline_timeout_propagates(self):
+        self.tools._conn.exec_ps_command.side_effect = [
+            "1\n2\n3",
+            exception.OSMorphingWinRMOperationTimeout(cmd="test", timeout=10),
+        ]
+
+        self.assertRaises(
+            exception.OSMorphingWinRMOperationTimeout,
+            self.tools._bring_nonboot_disks_offline,
+        )
 
     def test__bring_nonboot_disks_offline_disk_nums(self):
         result = self.tools._bring_nonboot_disks_offline(disk_nums=['1', 2])
@@ -339,11 +285,24 @@ class WindowsMountToolsTestCase(test_base.CoriolisBaseTestCase):
         self.tools._conn.exec_ps_command.side_effect = [
             GET_PARTITION_OUTPUT,
             None,
-            exception.CoriolisException,
+            exception.CommandFailed,
         ]
         with self.assertLogs('coriolis.osmorphing.osmount.windows', logging.WARNING):
             self.tools._set_volumes_drive_letter()
         rebring_disks_mock.assert_called_once_with(disk_nums=['2'])
+
+    @mock.patch.object(windows.WindowsMountTools, '_rebring_disks_online')
+    def test__set_volumes_drive_letter_timeout_propagates(self, rebring_disks_mock):
+        self.tools._conn.exec_ps_command.side_effect = [
+            GET_PARTITION_OUTPUT,
+            exception.OSMorphingWinRMOperationTimeout(cmd="test", timeout=10),
+        ]
+
+        self.assertRaises(
+            exception.OSMorphingWinRMOperationTimeout,
+            self.tools._set_volumes_drive_letter,
+        )
+        rebring_disks_mock.assert_not_called()
 
     @mock.patch.object(windows.WindowsMountTools, '_get_system_drive')
     @mock.patch.object(windows.WindowsMountTools, '_get_fs_roots')
@@ -481,7 +440,7 @@ class WindowsMountToolsTestCase(test_base.CoriolisBaseTestCase):
             mock.sentinel.volume0,
             mock.sentinel.volume1,
         ]
-        mock_unlock_encrypted_volume.side_effect = ValueError
+        mock_unlock_encrypted_volume.side_effect = exception.CommandFailed
 
         self.assertRaises(
             exception.CoriolisException,
@@ -503,7 +462,7 @@ class WindowsMountToolsTestCase(test_base.CoriolisBaseTestCase):
             mock.sentinel.volume1,
         ]
         mock_get_encrypted_volume_ids.return_value = encrypted_volume_ids
-        mock_unlock_encrypted_volume.side_effect = [ValueError, None]
+        mock_unlock_encrypted_volume.side_effect = [exception.CommandFailed, None]
 
         self.tools._unlock_encrypted_volumes()
 
@@ -512,6 +471,34 @@ class WindowsMountToolsTestCase(test_base.CoriolisBaseTestCase):
         )
 
         self.assertEqual(self.tools._unlocked_volumes, [mock.sentinel.volume1])
+
+    @mock.patch.object(windows.WindowsMountTools, "_get_encrypted_volume_ids")
+    @mock.patch.object(windows.WindowsMountTools, "_unlock_encrypted_volume")
+    def test_unlock_encrypted_volumes_timeout_propagates(
+        self,
+        mock_unlock_encrypted_volume,
+        mock_get_encrypted_volume_ids,
+    ):
+        fake_pass = "fake-recovery-password"
+        self.tools._osmorphing_info[constants.ENCRYPTED_DISKS_PASS] = fake_pass
+
+        encrypted_volume_ids = [
+            mock.sentinel.volume0,
+            mock.sentinel.volume1,
+        ]
+        mock_get_encrypted_volume_ids.return_value = encrypted_volume_ids
+        mock_unlock_encrypted_volume.side_effect = (
+            exception.OSMorphingWinRMOperationTimeout(cmd="test", timeout=10)
+        )
+
+        self.assertRaises(
+            exception.OSMorphingWinRMOperationTimeout,
+            self.tools._unlock_encrypted_volumes,
+        )
+        mock_unlock_encrypted_volume.assert_called_once_with(
+            mock.sentinel.volume0, fake_pass
+        )
+        self.assertEqual(self.tools._unlocked_volumes, [])
 
     def test_install_encryption_firstboot_setup_noop(self):
         # No unlocked volumes, nothing to do.

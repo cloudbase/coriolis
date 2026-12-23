@@ -1101,8 +1101,8 @@ class HTTPBackupWriterBootstrapper(object):
         )
         try:
             utils.exec_ssh_cmd(ssh, cmd, get_pty=False)
-        except exception.CoriolisException:
-            LOG.warn(
+        except exception.CommandFailed:
+            LOG.warning(
                 "Could not inject TCP FW rule. Error was: %s",
                 utils.get_exception_details(),
             )
@@ -1111,8 +1111,8 @@ class HTTPBackupWriterBootstrapper(object):
         cmd = "sudo firewall-cmd --add-port=%s/tcp" % self._writer_port
         try:
             utils.exec_ssh_cmd(ssh, cmd, get_pty=False)
-        except exception.CoriolisException:
-            LOG.warn(
+        except exception.CommandFailed:
+            LOG.warning(
                 "Could not add TCP port to firewalld. Error was: %s",
                 utils.get_exception_details(),
             )
@@ -1121,8 +1121,8 @@ class HTTPBackupWriterBootstrapper(object):
         cmd = "sudo chcon -t bin_t %s" % self._writer_cmd
         try:
             utils.exec_ssh_cmd(ssh, cmd, get_pty=False)
-        except exception.CoriolisException:
-            LOG.warn(
+        except exception.CommandFailed:
+            LOG.warning(
                 "Could not change SELinux context of writer binary. Error was:%s",
                 utils.get_exception_details(),
             )

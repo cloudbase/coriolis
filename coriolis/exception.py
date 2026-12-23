@@ -508,13 +508,21 @@ class MinionMachineCommandTimeout(CoriolisException):
     pass
 
 
-class SSHCommandFailed(CoriolisException):
+class CommandFailed(CoriolisException):
     def __init__(self, message=None, exit_code=None, **kwargs):
-        super(SSHCommandFailed, self).__init__(message, **kwargs)
+        super(CommandFailed, self).__init__(message, **kwargs)
         self.exit_code = exit_code
 
 
-class SSHCommandNotFoundException(CoriolisException):
+class SSHCommandFailed(CommandFailed):
+    pass
+
+
+class WinRMCommandFailed(CommandFailed):
+    pass
+
+
+class SSHCommandNotFoundException(CommandFailed):
     pass
 
 
