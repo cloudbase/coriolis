@@ -4227,13 +4227,47 @@ class ConductorServerEndpointTestCase(test_base.CoriolisBaseTestCase):
     @mock.patch.object(db_api, "get_task")
     @mock.patch.object(lockutils, "lock")
     @ddt.data(
-        ("instance", constants.TASK_STATUS_UNSCHEDULED, True),
-        ("instance", constants.TASK_STATUS_SCHEDULED, False),
-        ("other_instance", constants.TASK_STATUS_UNSCHEDULED, False),
+        (
+            constants.TASK_TYPE_DEPLOY_TRANSFER_SOURCE_RESOURCES,
+            constants.TASK_TYPE_DELETE_TRANSFER_SOURCE_RESOURCES,
+            "instance",
+            constants.TASK_STATUS_UNSCHEDULED,
+            True,
+        ),
+        (
+            constants.TASK_TYPE_DEPLOY_TRANSFER_SOURCE_RESOURCES,
+            constants.TASK_TYPE_DELETE_TRANSFER_SOURCE_RESOURCES,
+            "instance",
+            constants.TASK_STATUS_SCHEDULED,
+            False,
+        ),
+        (
+            constants.TASK_TYPE_DEPLOY_TRANSFER_SOURCE_RESOURCES,
+            constants.TASK_TYPE_DELETE_TRANSFER_SOURCE_RESOURCES,
+            "other_instance",
+            constants.TASK_STATUS_UNSCHEDULED,
+            False,
+        ),
+        (
+            constants.TASK_TYPE_ATTACH_VOLUMES_TO_DESTINATION_MINION,
+            constants.TASK_TYPE_DETACH_VOLUMES_FROM_DESTINATION_MINION,
+            "instance",
+            constants.TASK_STATUS_UNSCHEDULED,
+            True,
+        ),
+        (
+            constants.TASK_TYPE_ATTACH_VOLUMES_TO_OSMORPHING_MINION,
+            constants.TASK_TYPE_DETACH_VOLUMES_FROM_OSMORPHING_MINION,
+            "instance",
+            constants.TASK_STATUS_SCHEDULED,
+            False,
+        ),
     )
     @ddt.unpack
-    def test_task_completed_failed_to_cancel_worker_deployment(
+    def test_task_completed_failed_to_cancel_given_up_task(
         self,
+        task_type,
+        cleanup_task_type,
         cleanup_instance,
         cleanup_status,
         needs_cleanup,
@@ -4248,14 +4282,14 @@ class ConductorServerEndpointTestCase(test_base.CoriolisBaseTestCase):
     ):
         mock_get_task.return_value = mock.Mock(
             status=constants.TASK_STATUS_FAILED_TO_CANCEL,
-            task_type=constants.TASK_TYPE_DEPLOY_TRANSFER_SOURCE_RESOURCES,
+            task_type=task_type,
             instance="instance",
         )
         mock_get_tasks_execution.return_value = mock.Mock(
             type=constants.EXECUTION_TYPE_TRANSFER_EXECUTION,
             tasks=[
                 mock.Mock(
-                    task_type=constants.TASK_TYPE_DELETE_TRANSFER_SOURCE_RESOURCES,
+                    task_type=cleanup_task_type,
                     instance=cleanup_instance,
                     status=cleanup_status,
                 )
