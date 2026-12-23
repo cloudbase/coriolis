@@ -612,6 +612,42 @@ class BaseWindowsMorphingToolsTestCase(test_base.CoriolisBaseTestCase):
         mock_write_winrm_file.assert_not_called()
         mock_write_local_script.assert_not_called()
 
+    def test_cloudbase_init_plugins_parameter_wins(self):
+        self.osmorphing_parameters["cloudbase_init_plugins"] = []
+
+        plugins = self.morphing_tools._cloudbase_init_plugins(
+            ["cloudbaseinit.plugins.common.mtu.MTUPlugin"]
+        )
+
+        self.assertEqual([], plugins)
+
+    def test_cloudbase_init_plugins_argument_then_default(self):
+        provider_plugins = ["cloudbaseinit.plugins.common.mtu.MTUPlugin"]
+
+        self.assertEqual(
+            provider_plugins,
+            self.morphing_tools._cloudbase_init_plugins(provider_plugins),
+        )
+        self.assertEqual(
+            windows.CLOUDBASE_INIT_DEFAULT_PLUGINS,
+            self.morphing_tools._cloudbase_init_plugins(None),
+        )
+
+    def test_cloudbase_init_plugins_follow_common_options(self):
+        from coriolis.providers import common_options
+
+        info = common_options.apply_osmorphing(
+            {"osmorphing_parameters": {}},
+            {"cloudbase_init_plugins": []},
+        )
+        self.morphing_tools._osmorphing_parameters = info["osmorphing_parameters"]
+
+        plugins = self.morphing_tools._cloudbase_init_plugins(
+            ["cloudbaseinit.plugins.common.mtu.MTUPlugin"]
+        )
+
+        self.assertEqual([], plugins)
+
     @mock.patch.object(windows.BaseWindowsMorphingTools, '_unload_registry_hive')
     @mock.patch.object(windows.BaseWindowsMorphingTools, '_write_cloudbase_init_conf')
     @mock.patch.object(windows.BaseWindowsMorphingTools, '_check_cloudbase_init_exists')
@@ -661,7 +697,7 @@ class BaseWindowsMorphingToolsTestCase(test_base.CoriolisBaseTestCase):
             cloudbaseinit_base_dir,
             local_base_dir,
             metadata_services=None,
-            plugins=None,
+            plugins=windows.CLOUDBASE_INIT_DEFAULT_PLUGINS,
             com_port='COM1',
             real_time_clock_utc=False,
         )
@@ -746,7 +782,7 @@ class BaseWindowsMorphingToolsTestCase(test_base.CoriolisBaseTestCase):
             cloudbaseinit_base_dir,
             local_base_dir,
             metadata_services=None,
-            plugins=None,
+            plugins=windows.CLOUDBASE_INIT_DEFAULT_PLUGINS,
             com_port='COM1',
             real_time_clock_utc=False,
         )
