@@ -942,6 +942,13 @@ class BaseWindowsMorphingToolsTestCase(test_base.CoriolisBaseTestCase):
             contents.encode(),
         )
 
+    def test_static_ip_script_handles_hyperv_hosts(self):
+        script = windows.STATIC_IP_SCRIPT_TEMPLATE % {'nics_info': '', 'ips_info': ''}
+
+        self.assertIn('Get-NetAdapterBinding -ComponentID "ms_tcpip"', script)
+        self.assertIn('-Not $_.HardwareInterface', script)
+        self.assertIn('Set-IPAddresses $interfaces[0]', script)
+
     @mock.patch.object(
         windows.BaseWindowsMorphingTools, '_compile_static_ip_conf_from_registry'
     )
